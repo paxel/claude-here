@@ -25,10 +25,10 @@ jobs:
   # osv-scanner decided by gates' osv_gate.py. What is accepted stands in osv-scanner.toml
   # beside each lockfile.
   vulns:
-    uses: paxel/gates/.github/workflows/vulns.yml@385f7ac316aef261a56e46bfc1e3553fa2efaccd # v1.4.0
+    uses: paxel/gates/.github/workflows/vulns.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
 
   rust:
-    uses: paxel/gates/.github/workflows/rust.yml@385f7ac316aef261a56e46bfc1e3553fa2efaccd # v1.4.0
+    uses: paxel/gates/.github/workflows/rust.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
 
   # The real-image checks: the base and toolchain layers build on the runner's daemon, the
   # entrypoint runs, rootless podman starts inside the sandbox (ADR 0010) and a mounted CA
@@ -49,6 +49,6 @@ jobs:
 
   sonar:
     needs: rust
-    uses: paxel/gates/.github/workflows/sonar.yml@385f7ac316aef261a56e46bfc1e3553fa2efaccd # v1.4.0
+    uses: paxel/gates/.github/workflows/sonar.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
     secrets:
       sonar-token: ${{ secrets.SQ_TOKEN }}
