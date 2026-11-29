@@ -1,15 +1,10 @@
 # Changelog
 
-## [0.6.1]
+## [0.7.0]
 
-* Every release file carries a CycloneDX SBOM of the source and a Sigstore bundle
-  `claude_here-<version>-provenance.sigstore.json`, which replaces
-  `claude_here-<version>.intoto.jsonl`; the provenance is signed by gates' shared workflow
-  ([here-1033](https://github.com/paxel/claude-here/issues/51)).
-* The azure toolchain image installs paramiko 5.0.0.
-* The image builds and `install.sh` download only over HTTPS and refuse a redirect to plain
-  HTTP ([here-1032](https://github.com/paxel/claude-here/issues/50)). `images/` changed, so
-  every image is rebuilt once on first start.
+### Internal
+- 22 Rust crates to their newest compatible releases, the fuzz crate's lockfile likewise ([here-1036](https://github.com/paxel/claude-here/issues/57)).
+- Workflow actions: paxel/gates v1.4.0 → v1.4.1, ossf/scorecard-action v2.5.0 → v2.6.0, github/codeql-action v4.39.3 → v4.39.5 ([here-1036](https://github.com/paxel/claude-here/issues/57)).
 
 ---
 
