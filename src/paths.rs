@@ -16,10 +16,12 @@ pub struct HostPaths {
     pub home: PathBuf,
     /// `~/.config/claude_here`.
     pub config_dir: PathBuf,
+    /// `$XDG_CACHE_HOME`, default `~/.cache`.
+    pub cache_home: PathBuf,
 }
 
 impl HostPaths {
-    /// Resolve from environment (`HOME`, `XDG_CONFIG_HOME`).
+    /// Resolve from environment (`HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`).
     pub fn from_env() -> Result<Self> {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -29,12 +31,31 @@ impl HostPaths {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home.join(".config"));
-        Ok(Self::new(home, config_base.join(TOOL_DIR_NAME)))
+        let cache_home = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let mut paths = Self::new(home, config_base.join(TOOL_DIR_NAME));
+        if let Some(cache_home) = cache_home {
+            paths.cache_home = cache_home;
+        }
+        Ok(paths)
     }
 
-    /// Build from explicit values (tests).
+    /// Build from explicit values (tests); the cache home is `~/.cache`.
     pub fn new(home: PathBuf, config_dir: PathBuf) -> Self {
-        Self { home, config_dir }
+        let cache_home = home.join(".cache");
+        Self {
+            home,
+            config_dir,
+            cache_home,
+        }
+    }
+
+    /// The host directory holding every session's `/tmp`. On disk below the
+    /// cache home, never in the host's `/tmp`, which is a RAM-backed tmpfs on
+    /// many systems.
+    pub fn session_tmp_root(&self) -> PathBuf {
+        self.cache_home.join(TOOL_DIR_NAME).join("tmp")
     }
 
     /// Global `config.toml`.

@@ -452,10 +452,7 @@ fn add_bundled_mounts(
     mounts: &mut Vec<Mount>,
     env: &mut Vec<(String, String)>,
 ) {
-    mounts.push(Mount::rw(
-        session_tmp_dir(facts.uid, &req.session_id),
-        "/tmp",
-    ));
+    mounts.push(Mount::rw(session_tmp_dir(paths, &req.session_id), "/tmp"));
     let plugin = chome.join(crate::plugin::CONTAINER_DIR);
     mounts.push(Mount::ro(paths.plugin_dir(), &plugin));
     env.push(("CH_PLUGIN_DIR".to_string(), plugin.display().to_string()));
@@ -839,28 +836,26 @@ pub fn prepare_host_dirs(
     Ok(granted)
 }
 
-/// The host directory holding every session's `/tmp` of this user.
-fn session_tmp_root(uid: u32) -> PathBuf {
-    PathBuf::from(format!("/tmp/claude_here-{uid}"))
-}
-
-/// The host directory mounted as the container's `/tmp`. On disk, not in
-/// RAM like a tmpfs, and outside the container's memory limit. Safe to
-/// print: the CodeQL model in `.github/codeql/extensions` says so.
-pub fn session_tmp_dir(uid: u32, session_id: &str) -> PathBuf {
-    session_tmp_root(uid).join(session_id)
+/// The host directory mounted as the container's `/tmp`: below
+/// [`HostPaths::session_tmp_root`], on disk, not in RAM like a tmpfs, and
+/// outside the container's memory limit. Safe to print: the CodeQL model in
+/// `.github/codeql/extensions` says so.
+pub fn session_tmp_dir(paths: &HostPaths, session_id: &str) -> PathBuf {
+    paths.session_tmp_root().join(session_id)
 }
 
 /// Create this session's `/tmp` directory, `0700` like its parent.
-pub fn prepare_session_tmp(uid: u32, session_id: &str) -> Result<()> {
-    create_session_tmp(&session_tmp_root(uid), uid, session_id).map(|_| ())
+pub fn prepare_session_tmp(paths: &HostPaths, uid: u32, session_id: &str) -> Result<()> {
+    create_session_tmp(&paths.session_tmp_root(), uid, session_id).map(|_| ())
 }
 
-/// The root lives in the shared host `/tmp`, so anybody could have created
-/// it first: it must be a real directory, ours and private, or nothing is
-/// written into it.
+/// The root must be a real directory, ours and private, or nothing is
+/// written into it. Missing parents are created first.
 fn create_session_tmp(root: &Path, uid: u32, session_id: &str) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if let Some(parent) = root.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
     match fs::DirBuilder::new().mode(0o700).create(root) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -1026,8 +1021,8 @@ pub fn execute(
     let probe = assemble(cfg, paths, &facts, &git, &req)?;
     // Before prepare_host_dirs, which would create a missing mount source
     // with the default mode.
-    prepare_session_tmp(facts.uid, &req.session_id)?;
-    let tmp_dir = session_tmp_dir(facts.uid, &req.session_id);
+    prepare_session_tmp(paths, facts.uid, &req.session_id)?;
+    let tmp_dir = session_tmp_dir(paths, &req.session_id);
     req.mcp = prepare_host_dirs(
         paths,
         cfg,
@@ -1223,11 +1218,12 @@ mod tests {
     }
 
     #[test]
-    fn tmp_is_the_session_dir_under_the_host_tmp_not_a_tmpfs() -> Result<()> {
+    fn tmp_is_the_session_dir_under_the_cache_home_not_a_tmpfs() -> Result<()> {
         let c = cfg(ConfigFile::default());
         let a = assemble(&c, &paths(), &facts(), &git(), &req())?;
         let s = a.spec.to_args().join(" ");
-        assert!(s.contains("-v /tmp/claude_here-1000/20260919-120000-abcd:/tmp "));
+        assert!(s.contains("-v /home/axel/.cache/claude_here/tmp/20260919-120000-abcd:/tmp "));
+        assert!(!s.contains("-v /tmp/"));
         assert!(!s.contains("--tmpfs"));
         Ok(())
     }
@@ -1254,6 +1250,17 @@ mod tests {
         // A second session reuses the root.
         create_session_tmp(&root, uid, "s2")?;
         assert!(root.join("s2").is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn session_tmp_creates_missing_parents_of_the_root() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let uid = uid_of(tmp.path())?;
+        let root = tmp.path().join("cache").join("claude_here").join("tmp");
+        let dir = create_session_tmp(&root, uid, "s1")?;
+        assert!(dir.is_dir());
+        assert_eq!(mode_of(&root)?, 0o700);
         Ok(())
     }
 
