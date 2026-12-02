@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{CloudMode, Config, GitMode, MountMode, NetMode};
+use crate::config::{CloudMode, Config, GitMode, MountMode, NetMode, Runtime};
 use crate::docker::{Docker, Mount, RunSpec, uses_host_network};
 use crate::git::GitLayout;
 use crate::image::{self, BuildPolicy, Builder, Identity, short_hash};
@@ -54,6 +54,81 @@ pub struct HostFacts {
     pub net_view: bool,
     /// Whether Claude has an earlier conversation of this project to resume.
     pub has_conversation: bool,
+    /// What the host offers for `runtime = "kata"`; only gathered when asked for.
+    pub kata: KataHost,
+}
+
+/// What the host offers for the Kata Containers runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KataHost {
+    /// Linux on its own kernel: not macOS, not WSL.
+    pub native_linux: bool,
+    /// `/dev/kvm` exists.
+    pub kvm: bool,
+    /// The name `docker run --runtime` takes: a runtime registered in the
+    /// daemon whose name contains `kata`, else the shim's full name when
+    /// `containerd-shim-kata-v2` is on `PATH`.
+    pub runtime: Option<String>,
+}
+
+/// The shim name docker accepts without any daemon configuration.
+pub const KATA_SHIM_RUNTIME: &str = "io.containerd.kata.v2";
+
+impl KataHost {
+    fn gather() -> Self {
+        let wsl = std::env::var_os("WSL_DISTRO_NAME").is_some()
+            || fs::read_to_string("/proc/sys/kernel/osrelease")
+                .is_ok_and(|r| r.to_lowercase().contains("microsoft"));
+        Self {
+            native_linux: cfg!(target_os = "linux") && !wsl,
+            kvm: Path::new("/dev/kvm").exists(),
+            runtime: registered_kata_runtime().or_else(|| {
+                on_path("containerd-shim-kata-v2").then(|| KATA_SHIM_RUNTIME.to_string())
+            }),
+        }
+    }
+}
+
+/// A runtime registered in the docker daemon whose name contains `kata`.
+fn registered_kata_runtime() -> Option<String> {
+    let json = Docker::default()
+        .output(&["info", "--format", "{{json .Runtimes}}"])
+        .ok()?;
+    kata_runtime_in(&json)
+}
+
+/// The first key of `docker info`'s runtime map that names Kata.
+pub fn kata_runtime_in(json: &str) -> Option<String> {
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).ok()?;
+    map.keys().find(|k| k.contains("kata")).cloned()
+}
+
+/// Whether an executable named `name` is in a directory of `PATH`.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// `--runtime` for the session container, or why the requested runtime
+/// cannot be used. A requested microVM is never silently replaced by runc.
+fn session_runtime(cfg: &Config, kata: &KataHost) -> Result<Option<String>> {
+    if cfg.runtime == Runtime::Runc {
+        return Ok(None);
+    }
+    if !kata.native_linux {
+        bail!(
+            "runtime 'kata' needs native Linux; WSL and macOS are not supported. Use --runtime runc"
+        );
+    }
+    if !kata.kvm {
+        bail!("runtime 'kata' needs /dev/kvm: enable hardware virtualization (KVM) on this host");
+    }
+    let Some(name) = &kata.runtime else {
+        bail!(
+            "runtime 'kata' needs Kata Containers: install it so containerd-shim-kata-v2 is on PATH, or register it under \"runtimes\" in /etc/docker/daemon.json"
+        );
+    };
+    Ok(Some(name.clone()))
 }
 
 impl HostFacts {
@@ -89,6 +164,11 @@ impl HostFacts {
             empty_file,
             net_view: true,
             has_conversation: conversation,
+            kata: if cfg.runtime == Runtime::Kata {
+                KataHost::gather()
+            } else {
+                KataHost::default()
+            },
             cloud_dirs: toolchain::TOOLCHAINS
                 .iter()
                 .flat_map(|t| t.credentials.iter())
@@ -228,12 +308,8 @@ pub fn assemble(
     git: &GitLayout,
     req: &RunRequest,
 ) -> Result<Assembled> {
-    if req.yolo && cfg.git_mode == GitMode::Full && !req.i_know {
-        bail!("claude_yolo with git mode 'full' refused; pass --i-know to override");
-    }
-    if req.yolo && cfg.cloud_mode == CloudMode::Full && !req.i_know {
-        bail!("claude_yolo with cloud mode 'full' refused; pass --i-know to override");
-    }
+    refuse_yolo_with_full_modes(cfg, req)?;
+    let runtime = session_runtime(cfg, &facts.kata)?;
     let Some(token_file) = facts.token_file.clone() else {
         bail!(
             "no token at {}; run `claude_here init` first",
@@ -331,6 +407,7 @@ pub fn assemble(
         devices: needs.devices.iter().map(ToString::to_string).collect(),
         seccomp,
         volumes,
+        runtime,
         tty: facts.tty,
         command,
     };
@@ -339,6 +416,17 @@ pub fn assemble(
         info,
         warnings,
     })
+}
+
+/// `claude_yolo` together with a `full` git or cloud mode needs `--i-know`.
+fn refuse_yolo_with_full_modes(cfg: &Config, req: &RunRequest) -> Result<()> {
+    if req.yolo && cfg.git_mode == GitMode::Full && !req.i_know {
+        bail!("claude_yolo with git mode 'full' refused; pass --i-know to override");
+    }
+    if req.yolo && cfg.cloud_mode == CloudMode::Full && !req.i_know {
+        bail!("claude_yolo with cloud mode 'full' refused; pass --i-know to override");
+    }
+    Ok(())
 }
 
 /// `claude_here-<project dir>-<session suffix>`.
@@ -1182,6 +1270,7 @@ mod tests {
             cloud_dirs: vec![],
             net_view: true,
             has_conversation: true,
+            kata: KataHost::default(),
         }
     }
 
@@ -1206,6 +1295,85 @@ mod tests {
 
     fn cfg(f: ConfigFile) -> Config {
         f.into()
+    }
+
+    fn kata_ready() -> KataHost {
+        KataHost {
+            native_linux: true,
+            kvm: true,
+            runtime: Some(KATA_SHIM_RUNTIME.into()),
+        }
+    }
+
+    #[test]
+    fn kata_runs_the_session_under_the_kata_runtime() -> Result<()> {
+        let c = cfg(ConfigFile {
+            runtime: Some(Runtime::Kata),
+            ..Default::default()
+        });
+        let f = HostFacts {
+            kata: kata_ready(),
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &f, &git(), &req())?;
+        assert!(
+            a.spec
+                .to_args()
+                .join(" ")
+                .contains("--runtime io.containerd.kata.v2")
+        );
+        // The seccomp profile is passed on as before (none without docker).
+        assert_eq!(a.spec.seccomp, None);
+        let plain = assemble(&cfg(ConfigFile::default()), &paths(), &f, &git(), &req())?;
+        assert!(!plain.spec.to_args().contains(&"--runtime".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn kata_refuses_instead_of_falling_back_to_runc() {
+        let c = cfg(ConfigFile {
+            runtime: Some(Runtime::Kata),
+            ..Default::default()
+        });
+        let refused = |kata: KataHost| {
+            let f = HostFacts { kata, ..facts() };
+            assemble(&c, &paths(), &f, &git(), &req())
+                .err()
+                .map_or_else(String::new, |e| e.to_string())
+        };
+        assert!(
+            refused(KataHost {
+                native_linux: false,
+                ..kata_ready()
+            })
+            .contains("native Linux")
+        );
+        assert!(
+            refused(KataHost {
+                kvm: false,
+                ..kata_ready()
+            })
+            .contains("/dev/kvm")
+        );
+        assert!(
+            refused(KataHost {
+                runtime: None,
+                ..kata_ready()
+            })
+            .contains("containerd-shim-kata-v2")
+        );
+    }
+
+    #[test]
+    fn kata_runtime_is_read_from_the_daemon_runtimes() {
+        assert_eq!(
+            kata_runtime_in(
+                r#"{"io.containerd.runc.v2":{},"kata":{"path":"/opt/kata/bin/kata-runtime"},"runc":{}}"#
+            ),
+            Some("kata".into())
+        );
+        assert_eq!(kata_runtime_in(r#"{"runc":{}}"#), None);
+        assert_eq!(kata_runtime_in("not json"), None);
     }
 
     /// `req()` with the given toolchains resolved, as `execute` would.

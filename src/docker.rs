@@ -91,6 +91,8 @@ pub struct RunSpec {
     pub devices: Vec<String>,
     /// Named volumes `(name, container path)`.
     pub volumes: Vec<(String, PathBuf)>,
+    /// `--runtime NAME`; `None` is the daemon's default (runc).
+    pub runtime: Option<String>,
     pub tty: bool,
     /// Command executed by the entrypoint.
     pub command: Vec<String>,
@@ -125,6 +127,9 @@ impl RunSpec {
         }
         if let Some(p) = &self.seccomp {
             a.extend(["--security-opt".into(), format!("seccomp={}", p.display())]);
+        }
+        if let Some(r) = &self.runtime {
+            a.extend(["--runtime".into(), r.clone()]);
         }
         a.extend(["--pids-limit".into(), PIDS_LIMIT.to_string()]);
         if let Some(m) = &self.memory {
@@ -562,6 +567,7 @@ mod tests {
             seccomp: None,
             devices: vec![],
             volumes: vec![],
+            runtime: None,
             tty: true,
             command: vec!["claude".into(), "-p".into(), "hi".into()],
         };

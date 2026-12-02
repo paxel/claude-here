@@ -230,6 +230,7 @@ RUN npm install -g @anthropic-ai/mcp-inspector
 | `--rust`, `--jvm`, `--dart`, `--node`, `--python`, `--go`, `--cpp`, `--uv`, `--android`, `--docs`, `--k8s`, `--terraform`, `--aws`, `--gcloud`, `--azure`, `--docker`, `--twg` | Enable a toolchain; any combination. `-t NAME` does the same. `claude_here toolchains` lists them |
 | `--image NAME` | Run a custom local image instead of the toolchain chain (must have `claude` in `PATH`) |
 | `--cloud none\|ro\|full` | Cloud mode (see below). Default `none` |
+| `--runtime runc\|kata` | Run the session in a Kata Containers microVM (see below). Default `runc` |
 | `--net full\|allowlist` | Network mode. Default `full` |
 | `--net-allow HOST`, `--mcp NAME` | Extra allowed host / granted MCP server. Repeatable |
 | `--mount PATH`, `--mount-rw PATH` | Extra bind mount, read-only / read-write. `PATH` or `host:container`. Repeatable |
@@ -502,6 +503,30 @@ Needs kernel 5.11 or newer on the host (or in the Docker Desktop VM) for
 overlay in a user namespace; the session refuses to start otherwise. Under
 `--net allowlist` the toolchain allows Docker Hub, `ghcr.io` and `quay.io`;
 a company registry goes into `net_allow` and its CA into `[tls] ca`.
+
+### Kata microVM runtime
+
+By default the session is a container on the host kernel, fenced by
+capabilities, seccomp and namespaces. `--runtime kata` (or `runtime = "kata"` in
+the config) runs it in a Kata Containers microVM instead: the session gets its
+own guest kernel, and a kernel bug no longer reaches the host.
+
+```sh
+claude_here --runtime kata                 # this run
+claude_here config set runtime kata        # this project
+```
+
+Native Linux only: claude_here refuses `kata` on WSL and macOS. It needs
+`/dev/kvm` and Kata Containers, either `containerd-shim-kata-v2` on `PATH` (used as
+`--runtime io.containerd.kata.v2`, no daemon change) or a runtime registered under
+`"runtimes"` in `/etc/docker/daemon.json` whose name contains `kata`. When any of
+that is missing claude_here does not start, and says what is missing; it never
+falls back to runc.
+
+The seccomp profile is passed on as with runc. Whether Kata applies it inside the
+guest depends on its own configuration (`disable_guest_seccomp`); the barrier is
+the VM, guest seccomp is extra. Bind mounts cross into the VM over virtiofs, so
+file I/O is slower than with runc, and every session boots a VM.
 
 ### Network modes
 

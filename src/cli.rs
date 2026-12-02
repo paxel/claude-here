@@ -3,7 +3,9 @@
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{CloudMode, ConfigFile, GitMode, MountMode, MountSpec, NetMode, TlsFile};
+use crate::config::{
+    CloudMode, ConfigFile, GitMode, MountMode, MountSpec, NetMode, Runtime, TlsFile,
+};
 
 /// Subcommand names recognized when given as the first argument.
 pub const SUBCOMMANDS: &[&str] = &[
@@ -150,6 +152,9 @@ pub struct RunFlags {
     /// Extra host allowed in net mode allowlist. Repeatable.
     #[arg(long = "net-allow", value_name = "HOST")]
     pub net_allow: Vec<String>,
+    /// Container runtime: runc (default) or kata (microVM, native Linux only).
+    #[arg(long, value_name = "RUNTIME")]
+    pub runtime: Option<Runtime>,
     /// MCP server from the host configuration to grant here. Repeatable.
     #[arg(long, value_name = "NAME")]
     pub mcp: Vec<String>,
@@ -222,6 +227,7 @@ impl RunFlags {
             git_mode: self.git,
             cloud_mode: self.cloud,
             net_mode: self.net,
+            runtime: self.runtime,
             net_allow: self.net_allow.clone(),
             mcp: self.mcp.clone(),
             ssh: self.ssh.then_some(true),
@@ -447,6 +453,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--cloud",
     "--net",
     "--net-allow",
+    "--runtime",
     "--mcp",
     "--docker-arg",
     "--ca",

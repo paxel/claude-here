@@ -152,6 +152,44 @@ impl FromStr for NetMode {
     }
 }
 
+/// The OCI runtime the session container runs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    /// Docker's default: a container on the host kernel.
+    #[default]
+    Runc,
+    /// Kata Containers: a microVM with its own guest kernel (native Linux only).
+    Kata,
+}
+
+impl Runtime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Runc => "runc",
+            Self::Kata => "kata",
+        }
+    }
+}
+
+impl fmt::Display for Runtime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Runtime {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "runc" => Ok(Self::Runc),
+            "kata" => Ok(Self::Kata),
+            other => bail!("unknown runtime '{other}' (expected runc or kata)"),
+        }
+    }
+}
+
 /// Mount access mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -241,6 +279,8 @@ pub struct ConfigFile {
     pub git_mode: Option<GitMode>,
     pub cloud_mode: Option<CloudMode>,
     pub net_mode: Option<NetMode>,
+    /// `kata` runs the session in a Kata Containers microVM.
+    pub runtime: Option<Runtime>,
     pub ssh: Option<bool>,
     pub gh: Option<bool>,
     pub net_capture: Option<bool>,
@@ -310,6 +350,7 @@ impl ConfigFile {
             git_mode,
             cloud_mode,
             net_mode,
+            runtime,
             ssh,
             gh,
             net_capture,
@@ -360,6 +401,7 @@ pub struct Config {
     pub git_mode: GitMode,
     pub cloud_mode: CloudMode,
     pub net_mode: NetMode,
+    pub runtime: Runtime,
     pub ssh: bool,
     pub gh: bool,
     pub net_capture: bool,
@@ -427,6 +469,7 @@ impl From<ConfigFile> for Config {
             git_mode: f.git_mode.unwrap_or_default(),
             cloud_mode: f.cloud_mode.unwrap_or_default(),
             net_mode: f.net_mode.unwrap_or_default(),
+            runtime: f.runtime.unwrap_or_default(),
             ssh: f.ssh.unwrap_or(false),
             gh: f.gh.unwrap_or(false),
             net_capture: f.net_capture.unwrap_or(false),
@@ -705,6 +748,12 @@ isolated = true
             Some(NetMode::Allowlist)
         );
         assert!("none".parse::<NetMode>().is_err());
+        assert_eq!("kata".parse::<Runtime>().ok(), Some(Runtime::Kata));
+        assert_eq!("runc".parse::<Runtime>().ok(), Some(Runtime::Runc));
+        assert!("gvisor".parse::<Runtime>().is_err());
+        assert_eq!(Config::from(ConfigFile::default()).runtime, Runtime::Runc);
+        let kata: ConfigFile = toml::from_str("runtime = \"kata\"").unwrap_or_default();
+        assert_eq!(Config::from(kata).runtime, Runtime::Kata);
     }
 
     #[test]
