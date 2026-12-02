@@ -11,6 +11,9 @@
 ### Changed
 - Each session's `/tmp` lives under `~/.cache/claude_here/tmp/` on disk instead of the host's `/tmp`, so it no longer takes RAM where `/tmp` is a tmpfs ([here-1037](https://github.com/paxel/claude-here/issues/59)).
 
+### Security
+- The azure layer installs python-semver 3.1.3, which fixes a ReDoS (GHSA-3qgw-g8j9-rcg4); `--azure` images are rebuilt.
+
 ### Internal
 - 22 Rust crates to their newest compatible releases, the fuzz crate's lockfile likewise ([here-1036](https://github.com/paxel/claude-here/issues/57)).
 - Workflow actions: paxel/gates v1.4.0 → v1.4.1, ossf/scorecard-action v2.5.0 → v2.6.0, github/codeql-action v4.39.3 → v4.39.5 ([here-1036](https://github.com/paxel/claude-here/issues/57)).
