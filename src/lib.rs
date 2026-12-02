@@ -9,6 +9,7 @@ pub mod image;
 pub mod init;
 pub mod net;
 pub mod paths;
+pub mod phone;
 pub mod plugin;
 pub mod run;
 pub mod seccomp;
@@ -130,6 +131,7 @@ fn dry_run(
         session_id: session::new_session_id(),
         toolchains: chain,
         mcp: cfg.mcp.clone(),
+        phone: phone::new_number()?,
     };
     let a = run::assemble(cfg, paths, &facts, &git, &req)?;
     for w in &a.warnings {

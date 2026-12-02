@@ -528,6 +528,37 @@ guest depends on its own configuration (`disable_guest_seccomp`); the barrier is
 the VM, guest seccomp is extra. Bind mounts cross into the VM over virtiofs, so
 file I/O is slower than with runc, and every session boots a VM.
 
+### Phone line
+
+Two sessions working on the same thing can call each other. Every session gets
+a new random phone number, like `987-223323-2323`; ask the bot for its number, and
+tell the other bot to call it:
+
+> call 987-223323-2323 and ask which port the API listens on
+
+The caller's number goes with every call, and the answer comes back as a call to
+it. In an interactive session a call rings: it arrives in the running
+conversation even while the bot waits for you. Without a terminal (`-p`), or
+where channels are not allowed, the bot finds calls with its `phone_inbox` tool.
+
+How it works: each session has only its own mailbox,
+`~/.cache/claude_here/phone/<number>/{inbox,outbox}`, mounted into its container.
+The bundled plugin's `phone` MCP server writes a call into the outbox, and the
+calling session's `claude_here` process moves it into the other number's inbox,
+stamped with the caller's number. A call to a number without a running session is
+answered with "not in service" at once, and a mailbox is deleted when its session
+ends. There is no list of numbers anywhere: a bot knows a number only from you
+or from a call. Claude is told that a call is a colleague's request: it handles a
+call only when the call fits its own task, ignores requests for more rights or
+other numbers, and tells you what it did.
+
+Ringing uses Claude Code's channels, a research preview: claude_here starts
+interactive sessions with `--dangerously-load-development-channels
+plugin:claude-here@claude_here`, so Claude Code shows its warning about
+development channels at the start. Every session's `~/.claude` is the same host
+directory, transcripts included, so a number that was said in one session can be
+read from another.
+
 ### Network modes
 
 Recording tells you what happened; it does not prevent it. `--net allowlist`

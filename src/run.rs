@@ -290,6 +290,8 @@ pub struct RunRequest {
     pub toolchains: Vec<&'static Toolchain>,
     /// MCP servers found in the host configuration and granted for this run.
     pub mcp: Vec<String>,
+    /// This session's phone number (`phone::new_number`); empty for no line.
+    pub phone: String,
 }
 
 /// Assembly output.
@@ -387,7 +389,7 @@ pub fn assemble(
     ));
 
     let claude_args = resume_args(req, facts, &mut warnings);
-    let command = claude_command(req.yolo, &claude_args, &info);
+    let command = claude_command(facts.tty, req.yolo, &claude_args, &info);
     let spec = RunSpec {
         image: req.image_tag.clone(),
         container_name: container_name(&facts.cwd, &req.session_id),
@@ -478,6 +480,7 @@ fn session_info(
         net_capture,
         ssh,
         gh,
+        phone: req.phone.clone(),
     }
 }
 
@@ -513,11 +516,29 @@ fn allowed_domains(cfg: &Config, chain: &[&Toolchain]) -> Vec<String> {
     v
 }
 
-/// `claude` plus the sandbox paragraph appended to its system prompt.
-fn claude_command(yolo: bool, claude_args: &[String], info: &SessionInfo) -> Vec<String> {
+/// `claude` plus the sandbox paragraph appended to its system prompt. An
+/// interactive session with a phone line loads the bundled plugin's phone
+/// server as a channel, so calls ring; custom channels are a research preview
+/// and need the development flag, which Claude Code ignores with `-p`.
+fn claude_command(
+    tty: bool,
+    yolo: bool,
+    claude_args: &[String],
+    info: &SessionInfo,
+) -> Vec<String> {
     let mut command = vec!["claude".to_string()];
     if yolo {
         command.push("--dangerously-skip-permissions".into());
+    }
+    if tty && !info.phone.is_empty() {
+        command.extend([
+            "--dangerously-load-development-channels".to_string(),
+            format!(
+                "plugin:{}@{}",
+                crate::plugin::PLUGIN,
+                crate::plugin::MARKETPLACE
+            ),
+        ]);
     }
     command.extend(["--append-system-prompt".to_string(), info.system_prompt()]);
     command.extend(claude_args.iter().cloned());
@@ -541,6 +562,13 @@ fn add_bundled_mounts(
     env: &mut Vec<(String, String)>,
 ) {
     mounts.push(Mount::rw(session_tmp_dir(paths, &req.session_id), "/tmp"));
+    if !req.phone.is_empty() {
+        // Only this number's mailbox, never the directory of all numbers.
+        let mailbox = crate::phone::mailbox(&paths.phone_root(), &req.phone);
+        mounts.push(Mount::rw(mailbox.join("inbox"), crate::phone::INBOX));
+        mounts.push(Mount::rw(mailbox.join("outbox"), crate::phone::OUTBOX));
+        env.push(("CLAUDE_HERE_PHONE".to_string(), req.phone.clone()));
+    }
     let plugin = chome.join(crate::plugin::CONTAINER_DIR);
     mounts.push(Mount::ro(paths.plugin_dir(), &plugin));
     env.push(("CH_PLUGIN_DIR".to_string(), plugin.display().to_string()));
@@ -1103,6 +1131,7 @@ pub fn execute(
         session_id: new_session_id(),
         toolchains: chain,
         mcp: Vec::new(),
+        phone: crate::phone::new_number()?,
     };
     // Assemble once for the mount list, grant the MCP servers, then assemble
     // again so the session info reports what was actually granted.
@@ -1110,6 +1139,8 @@ pub fn execute(
     // Before prepare_host_dirs, which would create a missing mount source
     // with the default mode.
     prepare_session_tmp(paths, facts.uid, &req.session_id)?;
+    let phone_root = paths.phone_root();
+    crate::phone::open_line(&phone_root, &req.phone)?;
     let tmp_dir = session_tmp_dir(paths, &req.session_id);
     req.mcp = prepare_host_dirs(
         paths,
@@ -1154,7 +1185,10 @@ pub fn execute(
     {
         crate::init::write_env_file(&gh_file, "GH_TOKEN", token)?;
     }
+    let switchboard = crate::phone::Switchboard::start(phone_root.clone(), req.phone.clone());
     let code = docker.run_inherit(&assembled.spec.to_args());
+    switchboard.stop();
+    crate::phone::close_line(&phone_root, &req.phone);
     let _ = fs::remove_file(&gh_file);
     let _ = fs::remove_dir_all(paths.net_view_dir(&req.session_id));
     remove_session_tmp(&tmp_dir);
@@ -1290,6 +1324,7 @@ mod tests {
             session_id: "20260919-120000-abcd".into(),
             toolchains: vec![],
             mcp: vec![],
+            phone: "987-223323-2323".into(),
         }
     }
 
@@ -1383,6 +1418,50 @@ mod tests {
             toolchains: toolchain::resolve(&owned).unwrap_or_default(),
             ..req()
         }
+    }
+
+    /// Only this number's inbox and outbox reach the container, the number is
+    /// in its environment and prompt, and an interactive session loads the
+    /// phone server as a channel.
+    #[test]
+    fn the_phone_mounts_only_its_own_mailbox() -> Result<()> {
+        let conf = cfg(ConfigFile::default());
+        let a = assemble(&conf, &paths(), &facts(), &git(), &req())?;
+        let args = a.spec.to_args();
+        let s = args.join(" ");
+        assert!(s.contains(
+            "-v /home/axel/.cache/claude_here/phone/987-223323-2323/inbox:/var/lib/claude_here/phone/inbox "
+        ));
+        assert!(s.contains(
+            "-v /home/axel/.cache/claude_here/phone/987-223323-2323/outbox:/var/lib/claude_here/phone/outbox "
+        ));
+        assert!(!s.contains("/home/axel/.cache/claude_here/phone:"));
+        assert!(s.contains("-e CLAUDE_HERE_PHONE=987-223323-2323"));
+        assert_eq!(a.info.phone, "987-223323-2323");
+        assert!(
+            s.contains("--dangerously-load-development-channels plugin:claude-here@claude_here")
+        );
+
+        let batch = HostFacts {
+            tty: false,
+            ..facts()
+        };
+        let batch_run = assemble(&conf, &paths(), &batch, &git(), &req())?;
+        assert!(
+            !batch_run
+                .spec
+                .to_args()
+                .join(" ")
+                .contains("development-channels")
+        );
+
+        let none = RunRequest {
+            phone: String::new(),
+            ..req()
+        };
+        let no_line = assemble(&conf, &paths(), &facts(), &git(), &none)?;
+        assert!(!no_line.spec.to_args().join(" ").contains("phone"));
+        Ok(())
     }
 
     #[test]

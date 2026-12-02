@@ -5,6 +5,7 @@
 ### Added
 - `--twg` (alias `--atlassian`): Atlassian's Teamwork Graph CLI with its agent skills and telemetry off. `~/.config/twg` is mounted under `--cloud ro|full`, and `ro` allows read commands only. Images are rebuilt, because the entrypoint changed ([here-1038](https://github.com/paxel/claude-here/issues/61)).
 - `--runtime kata` (or `runtime = "kata"`) runs the session in a Kata Containers microVM with its own kernel, on native Linux only. claude_here refuses to start when `/dev/kvm` or Kata is missing ([here-1040](https://github.com/paxel/claude-here/issues/63)).
+- Phone line between sessions: every session has a random phone number, and a bot can call another session's number. In interactive sessions the call rings; otherwise the bot reads it with `phone_inbox` ([here-1041](https://github.com/paxel/claude-here/issues/64)).
 
 ### Changed
 - Each session's `/tmp` lives under `~/.cache/claude_here/tmp/` on disk instead of the host's `/tmp`, so it no longer takes RAM where `/tmp` is a tmpfs ([here-1037](https://github.com/paxel/claude-here/issues/59)).

@@ -58,6 +58,11 @@ impl HostPaths {
         self.cache_home.join(TOOL_DIR_NAME).join("tmp")
     }
 
+    /// The host directory holding every running session's phone mailbox.
+    pub fn phone_root(&self) -> PathBuf {
+        self.cache_home.join(TOOL_DIR_NAME).join("phone")
+    }
+
     /// Global `config.toml`.
     pub fn global_config(&self) -> PathBuf {
         self.config_dir.join("config.toml")

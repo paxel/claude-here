@@ -372,6 +372,7 @@ mod tests {
             net_capture: true,
             ssh: false,
             gh: false,
+            phone: String::new(),
         }
     }
 
