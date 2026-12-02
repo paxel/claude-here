@@ -530,6 +530,7 @@ fn claude_command(
     if yolo {
         command.push("--dangerously-skip-permissions".into());
     }
+    command.extend(["--append-system-prompt".to_string(), info.system_prompt()]);
     if tty && !info.phone.is_empty() {
         command.extend([
             "--dangerously-load-development-channels".to_string(),
@@ -540,7 +541,6 @@ fn claude_command(
             ),
         ]);
     }
-    command.extend(["--append-system-prompt".to_string(), info.system_prompt()]);
     command.extend(claude_args.iter().cloned());
     command
 }
@@ -1460,7 +1460,9 @@ mod tests {
             ..req()
         };
         let no_line = assemble(&conf, &paths(), &facts(), &git(), &none)?;
-        assert!(!no_line.spec.to_args().join(" ").contains("phone"));
+        let no_line_args = no_line.spec.to_args().join(" ");
+        assert!(!no_line_args.contains("/phone/"));
+        assert!(!no_line_args.contains("CLAUDE_HERE_PHONE="));
         Ok(())
     }
 
