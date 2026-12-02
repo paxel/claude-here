@@ -76,6 +76,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn run_needs_a_readable_config() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let missing = run(&dir.path().join("none.json"), 0)
+            .err()
+            .map_or_else(String::new, |e| e.to_string());
+        assert!(missing.contains("reading"), "{missing}");
+        let bad = dir.path().join("bad.json");
+        fs::write(&bad, "{")?;
+        let broken = run(&bad, 0)
+            .err()
+            .map_or_else(String::new, |e| e.to_string());
+        assert!(broken.contains("parsing the proxy config"), "{broken}");
+        Ok(())
+    }
+
+    #[test]
     fn only_listed_hosts_get_swaps() {
         let cfg = ProxyConfig {
             ca_name: String::new(),

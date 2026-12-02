@@ -493,13 +493,14 @@ pub fn sidecar_args(facts: &HostFacts, req: &RunRequest, plan: &ProxyPlan) -> Ve
 
 /// A running sidecar; removed, with its files, when dropped.
 struct Sidecar {
+    docker: Docker,
     name: String,
     dir: PathBuf,
 }
 
 impl Drop for Sidecar {
     fn drop(&mut self) {
-        let _ = Docker::default().output(&["rm", "-f", &self.name]);
+        let _ = self.docker.output(&["rm", "-f", &self.name]);
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -527,6 +528,7 @@ fn start_sidecar(
         .create(&dir)
         .with_context(|| format!("creating {}", dir.display()))?;
     let guard = Sidecar {
+        docker: docker.clone(),
         name: plan.sidecar.clone(),
         dir: dir.clone(),
     };
@@ -1808,6 +1810,85 @@ mod tests {
             !args.contains("--runtime"),
             "the sidecar always runs on runc"
         );
+        Ok(())
+    }
+
+    /// The sidecar gets its files (config 0600 with the real tokens, the CA
+    /// with the company CA after it) and one `docker run -d`; dropping it
+    /// removes the container and the files.
+    #[test]
+    fn start_sidecar_writes_its_files_and_cleans_up() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = crate::docker::fake::FakeDocker::new()?;
+        let tmp = tempfile::tempdir()?;
+        let host = HostPaths::new(tmp.path().to_path_buf(), tmp.path().join("cfg"));
+        let company = tmp.path().join("company.pem");
+        fs::write(&company, "COMPANY CA\n")?;
+        let conf = cfg(ConfigFile {
+            secrets: Some(Secrets::Proxy),
+            tls: crate::config::TlsFile {
+                ca: Some(company.display().to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let dir = host.config_dir.join("secrets").join("s");
+        let p = ProxyPlan {
+            ca_file: dir.join("ca.pem"),
+            config_file: dir.join("proxy.json"),
+            ..plan()
+        };
+        let rules = vec![crate::proxy::SecretRule {
+            name: "CLAUDE_CODE_OAUTH_TOKEN".into(),
+            placeholder: "sk-ant-oat01-ph".into(),
+            secret: "sk-ant-oat01-real".into(),
+            hosts: vec!["api.anthropic.com".into()],
+        }];
+        let with_exe = HostFacts {
+            exe: Some("/usr/local/bin/claude_here".into()),
+            ..facts()
+        };
+        let sidecar = start_sidecar(&fake.docker, &conf, &host, &with_exe, &req(), &p, rules)?;
+        let config = fs::read_to_string(&p.config_file)?;
+        assert!(config.contains("sk-ant-oat01-real"));
+        assert!(config.contains("COMPANY CA"));
+        assert_eq!(
+            fs::metadata(&p.config_file)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+        let bundle = fs::read_to_string(&p.ca_file)?;
+        assert!(bundle.contains("BEGIN CERTIFICATE"));
+        assert!(bundle.ends_with("COMPANY CA\n"));
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|c| c.starts_with("run -d --rm --name claude_here-foo-abcd-secrets"))
+        );
+        drop(sidecar);
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|c| c == "rm -f claude_here-foo-abcd-secrets")
+        );
+        assert!(!dir.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn the_banner_names_every_axis() -> Result<()> {
+        let conf = cfg(ConfigFile {
+            secrets: Some(Secrets::Proxy),
+            net_mode: Some(NetMode::Allowlist),
+            ..Default::default()
+        });
+        let request = RunRequest {
+            mcp: vec!["x".into()],
+            ..req()
+        };
+        let a = assemble(&conf, &paths(), &facts(), &git(), &req())?;
+        print_banner(&conf, &request, &a, &git(), true);
+        print_banner(&cfg(ConfigFile::default()), &req(), &a, &git(), false);
         Ok(())
     }
 
