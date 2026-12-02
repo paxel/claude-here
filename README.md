@@ -230,6 +230,7 @@ RUN npm install -g @anthropic-ai/mcp-inspector
 | `--rust`, `--jvm`, `--dart`, `--node`, `--python`, `--go`, `--cpp`, `--uv`, `--android`, `--docs`, `--k8s`, `--terraform`, `--aws`, `--gcloud`, `--azure`, `--docker`, `--twg` | Enable a toolchain; any combination. `-t NAME` does the same. `claude_here toolchains` lists them |
 | `--image NAME` | Run a custom local image instead of the toolchain chain (must have `claude` in `PATH`) |
 | `--cloud none\|ro\|full` | Cloud mode (see below). Default `none` |
+| `--secrets env\|proxy` | Keep the bearer tokens in a sidecar, placeholders in the container (see below). Default `env` |
 | `--runtime runc\|kata` | Run the session in a Kata Containers microVM (see below). Default `runc` |
 | `--net full\|allowlist` | Network mode. Default `full` |
 | `--net-allow HOST`, `--mcp NAME` | Extra allowed host / granted MCP server. Repeatable |
@@ -558,6 +559,28 @@ plugin:claude-here@claude_here`, so Claude Code shows its warning about
 development channels at the start. Every session's `~/.claude` is the same host
 directory, transcripts included, so a number that was said in one session can be
 read from another.
+
+### Secrets sidecar
+
+With `--secrets proxy` (or `secrets = "proxy"`) the session holds no real token.
+Claude's token, `GH_TOKEN` with `--gh`, and `TWG_TOKEN` from your environment with
+`--twg` each become a placeholder in the container. A sidecar container keeps the
+real values and adds them to the requests that need them:
+
+```sh
+claude_here --secrets proxy
+claude_here config set secrets proxy
+```
+
+The session shares the sidecar's network, and the root phase sends every
+outgoing TCP connection through the proxy. Only connections to the hosts that get
+a token (`api.anthropic.com`; `api.github.com`, `github.com`, `uploads.github.com`;
+`api.atlassian.com`, `teamwork-graph.atlassian.com`) are decrypted, with a CA made
+for the session. Everything else goes to its destination untouched. The
+allowlist and the capture work as before. Linux only: the sidecar runs the
+`claude_here` binary itself. A sidecar that does not start stops the session; it
+never falls back to tokens in the container. AWS, gcloud, azure and kube
+credentials keep their mounts. The reasoning is in `docs/adr/0012-secrets-sidecar.md`.
 
 ### Network modes
 

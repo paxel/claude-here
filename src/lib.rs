@@ -11,6 +11,7 @@ pub mod net;
 pub mod paths;
 pub mod phone;
 pub mod plugin;
+pub mod proxy;
 pub mod run;
 pub mod seccomp;
 pub mod session;
@@ -123,7 +124,7 @@ fn dry_run(
     let facts = run::HostFacts::gather(paths, cfg)?;
     let git = git::scan(&facts.cwd)?;
     let chain = toolchain::resolve(&cfg.toolchains)?;
-    let req = run::RunRequest {
+    let mut req = run::RunRequest {
         yolo,
         i_know,
         claude_args,
@@ -132,12 +133,23 @@ fn dry_run(
         toolchains: chain,
         mcp: cfg.mcp.clone(),
         phone: phone::new_number()?,
+        proxy: None,
     };
+    if cfg.secrets == config::Secrets::Proxy {
+        req.proxy = Some(run::proxy_plan(paths, cfg, &facts, &req)?.0);
+    }
     let a = run::assemble(cfg, paths, &facts, &git, &req)?;
     for w in &a.warnings {
         eprintln!("note: {w}");
     }
     let mut out = std::io::stdout().lock();
+    if let Some(plan) = &req.proxy {
+        writeln!(
+            out,
+            "docker {}",
+            run::sidecar_args(&facts, &req, plan).join(" ")
+        )?;
+    }
     write!(out, "docker")?;
     for arg in a.spec.to_args() {
         if arg.contains(' ') || arg.contains('"') {
@@ -225,6 +237,7 @@ fn run_subcommand(paths: &HostPaths, command: Command) -> Result<()> {
         }
         Command::Net(args) => net_command(paths, args.action),
         Command::Volumes { rm, all } => volumes_command(rm, all),
+        Command::Proxy { config, port } => proxy::run(&config, port),
         Command::Completions { shell, bin } => {
             print!("{}", completions_text(shell, &bin));
             Ok(())

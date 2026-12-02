@@ -734,6 +734,18 @@ mod tests {
         Ok(())
     }
 
+    /// The contract between `run::proxy_session` and the root phase: the mode
+    /// is published, the proxy's own group and loopback skip the redirect,
+    /// and a proxy that does not answer stops the session.
+    #[test]
+    fn entrypoint_redirects_to_the_secrets_proxy() {
+        assert!(ENTRYPOINT.contains("/etc/claude_here/secrets_mode"));
+        assert!(ENTRYPOINT.contains("--gid-owner \"${CH_PROXY_GID}\" -j RETURN"));
+        assert!(ENTRYPOINT.contains("-d 127.0.0.0/8 -j RETURN"));
+        assert!(ENTRYPOINT.contains("-j REDIRECT --to-ports \"${CH_PROXY_PORT}\""));
+        assert!(ENTRYPOINT.contains("the secrets proxy does not answer"));
+    }
+
     /// The contract between `run::add_containers` and the root phase: the
     /// switch it sets, the socket path it announces, the kernel floor of
     /// ADR 0010.

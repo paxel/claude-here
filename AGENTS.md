@@ -36,6 +36,8 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * `src/image.rs` — image chain, hash labels, user/project layers.
 * `src/git.rs` — discovery of `.git` dirs to protect in `ro` mode.
 * `src/net/` — session files, summaries, reports.
+* `src/phone.rs` — the phone line between sessions: numbers, mailboxes, the host switchboard (`images/phone-server.py` is its MCP server).
+* `src/proxy/` — the secrets sidecar (`claude_here proxy`): SNI, HTTP header rewriting, the session CA (ADR 0012).
 * `images/` — `Dockerfile.base`, `toolchains/<name>.dockerfile`, `entrypoint.sh`, `git-shim.sh`, `cloud-shim.sh`, `net-allowlist.sh`, `net-summary.sh`, `seccomp-default.json`, `skills/` (all embedded with `include_str!`).
 
 ## Rules
@@ -45,7 +47,7 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * Keep `assemble()` pure; anything touching the filesystem or docker goes into `HostFacts::gather`, `prepare_host_dirs` or `execute`.
 * Changing anything under `images/` changes a layer hash and triggers a rebuild for users; mention it in the changelog.
 * A new toolchain is a `images/toolchains/<name>.dockerfile` plus one `Toolchain` entry and a flag in `cli.rs`; give it a unique `order` and put implied toolchains before it.
-* The three restriction axes (`git_mode`, `cloud_mode`, `net_mode`) are published by the root phase to `/etc/claude_here/*`, never taken from the environment inside the container, and each is stated in `SessionInfo::system_prompt`.
+* The restriction axes (`git_mode`, `cloud_mode`, `net_mode`, `secrets`) are published by the root phase to `/etc/claude_here/*`, never taken from the environment inside the container, and each is stated in `SessionInfo::system_prompt`.
 * `cargo test` reads `CLAUDE_CONFIG_DIR` in one init test; run it with that variable unset.
 * Image files use BuildKit cache mounts; a file with `RUN --mount` needs `# syntax=docker/dockerfile:1.7` on line 1, and `Docker::run_build` sets `DOCKER_BUILDKIT=1`.
 * Never `chown -R` a tree after filling it: own the directory first and write as the target user, otherwise the whole tree is copied into another layer. Tests enforce both rules.

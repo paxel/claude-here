@@ -93,6 +93,8 @@ pub struct RunSpec {
     pub volumes: Vec<(String, PathBuf)>,
     /// `--runtime NAME`; `None` is the daemon's default (runc).
     pub runtime: Option<String>,
+    /// `--network NAME`, e.g. `container:<sidecar>`; `None` is docker's default.
+    pub network: Option<String>,
     pub tty: bool,
     /// Command executed by the entrypoint.
     pub command: Vec<String>,
@@ -108,7 +110,14 @@ impl RunSpec {
             a.push("-i".into());
         }
         a.extend(["--name".into(), self.container_name.clone()]);
-        a.extend(["--hostname".into(), self.hostname.clone()]);
+        // A container in another container's network namespace takes its
+        // hostname from there; docker refuses both.
+        if self.network.is_none() {
+            a.extend(["--hostname".into(), self.hostname.clone()]);
+        }
+        if let Some(n) = &self.network {
+            a.extend(["--network".into(), n.clone()]);
+        }
         a.extend(["--cap-drop".into(), "ALL".into()]);
         for cap in CAPS {
             a.extend(["--cap-add".into(), (*cap).to_string()]);
@@ -568,6 +577,7 @@ mod tests {
             devices: vec![],
             volumes: vec![],
             runtime: None,
+            network: None,
             tty: true,
             command: vec!["claude".into(), "-p".into(), "hi".into()],
         };

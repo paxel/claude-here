@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::config::{CloudMode, Config, GitMode, MountMode, NetMode, Runtime};
+use crate::config::{CloudMode, Config, GitMode, MountMode, NetMode, Runtime, Secrets};
 use crate::docker::{Docker, Mount, RunSpec, uses_host_network};
 use crate::git::GitLayout;
 use crate::image::{self, BuildPolicy, Builder, Identity, short_hash};
@@ -56,6 +56,8 @@ pub struct HostFacts {
     pub has_conversation: bool,
     /// What the host offers for `runtime = "kata"`; only gathered when asked for.
     pub kata: KataHost,
+    /// This binary, when it can run in a Linux sidecar (`secrets = "proxy"`).
+    pub exe: Option<PathBuf>,
 }
 
 /// What the host offers for the Kata Containers runtime.
@@ -169,6 +171,9 @@ impl HostFacts {
             } else {
                 KataHost::default()
             },
+            exe: (cfg.secrets == Secrets::Proxy && cfg!(target_os = "linux"))
+                .then(|| std::env::current_exe().ok())
+                .flatten(),
             cloud_dirs: toolchain::TOOLCHAINS
                 .iter()
                 .flat_map(|t| t.credentials.iter())
@@ -292,6 +297,276 @@ pub struct RunRequest {
     pub mcp: Vec<String>,
     /// This session's phone number (`phone::new_number`); empty for no line.
     pub phone: String,
+    /// The secrets sidecar of this session (`secrets = "proxy"`).
+    pub proxy: Option<ProxyPlan>,
+}
+
+/// What a `secrets = "proxy"` session gets instead of its tokens (here-1039).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyPlan {
+    /// Name of the sidecar container whose network namespace the session joins.
+    pub sidecar: String,
+    /// `(variable, placeholder)`: set in the session instead of the real value.
+    pub placeholders: Vec<(String, String)>,
+    /// Host file with the session CA, and the company CA after it.
+    pub ca_file: PathBuf,
+    /// Host file with the sidecar's configuration, real tokens included.
+    pub config_file: PathBuf,
+}
+
+/// Hosts whose requests get Claude's token.
+pub const ANTHROPIC_HOSTS: &[&str] = &["api.anthropic.com"];
+/// Hosts whose requests get the GitHub token.
+pub const GITHUB_HOSTS: &[&str] = &["api.github.com", "github.com", "uploads.github.com"];
+/// Hosts whose requests get the twg token.
+pub const TWG_HOSTS: &[&str] = &["api.atlassian.com", "teamwork-graph.atlassian.com"];
+/// Where the sidecar finds this binary and its configuration.
+const SIDECAR_EXE: &str = "/usr/local/lib/claude_here/claude_here-proxy";
+const SIDECAR_CONFIG: &str = "/run/claude_here/proxy.json";
+
+/// A placeholder for `real`: its prefix up to the last `-` or `_` among the
+/// first 20 characters (`sk-ant-oat01-`, `gho_`), so clients that look at the
+/// shape accept it, then random hex.
+pub fn placeholder_for(real: &str, random_hex: &str) -> String {
+    let cut = real
+        .char_indices()
+        .take(20)
+        .filter(|(_, c)| *c == '-' || *c == '_')
+        .map(|(i, _)| i.saturating_add(1))
+        .last()
+        .unwrap_or(0);
+    format!("{}{random_hex}", real.get(..cut).unwrap_or_default())
+}
+
+/// Random hex from the OS.
+fn random_hex(bytes: usize) -> Result<String> {
+    use std::io::Read;
+    let mut buf = vec![0u8; bytes];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .context("reading /dev/urandom")?;
+    Ok(hex::encode(buf))
+}
+
+/// Collect the session's tokens and give each a placeholder: Claude's token
+/// file, the gh token when gh is granted, and `TWG_TOKEN` from the host
+/// environment when twg is enabled.
+pub fn proxy_plan(
+    paths: &HostPaths,
+    cfg: &Config,
+    facts: &HostFacts,
+    req: &RunRequest,
+) -> Result<(ProxyPlan, Vec<crate::proxy::SecretRule>)> {
+    let mut found: Vec<(String, String, &[&str])> = Vec::new();
+    if let Some(tf) = &facts.token_file {
+        let text = fs::read_to_string(tf).with_context(|| format!("reading {}", tf.display()))?;
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=')
+                && !k.trim().is_empty()
+                && !v.trim().is_empty()
+            {
+                found.push((k.trim().to_string(), v.trim().to_string(), ANTHROPIC_HOSTS));
+            }
+        }
+    }
+    if cfg.gh
+        && cfg.git_mode == GitMode::Full
+        && let Some(t) = &facts.gh_token
+    {
+        found.push(("GH_TOKEN".into(), t.clone(), GITHUB_HOSTS));
+    }
+    if req.toolchains.iter().any(|t| t.name == "twg")
+        && let Ok(t) = std::env::var("TWG_TOKEN")
+        && !t.is_empty()
+    {
+        found.push(("TWG_TOKEN".into(), t, TWG_HOSTS));
+    }
+    let mut rules = Vec::new();
+    for (name, secret, hosts) in found {
+        rules.push(crate::proxy::SecretRule {
+            placeholder: placeholder_for(&secret, &random_hex(20)?),
+            name,
+            secret,
+            hosts: hosts.iter().map(|h| (*h).to_string()).collect(),
+        });
+    }
+    let dir = paths.config_dir.join("secrets").join(&req.session_id);
+    let plan = ProxyPlan {
+        sidecar: format!("{}-secrets", container_name(&facts.cwd, &req.session_id)),
+        placeholders: rules
+            .iter()
+            .map(|r| (r.name.clone(), r.placeholder.clone()))
+            .collect(),
+        ca_file: dir.join("ca.pem"),
+        config_file: dir.join("proxy.json"),
+    };
+    Ok((plan, rules))
+}
+
+/// Turn the session into a proxy session: no token files, placeholders in
+/// the environment, the session CA trusted, and the sidecar's network
+/// namespace, whose outgoing TCP the root phase redirects to the proxy.
+fn proxy_session(
+    cfg: &Config,
+    facts: &HostFacts,
+    plan: &ProxyPlan,
+    spec: &mut RunSpec,
+) -> Result<()> {
+    if facts.exe.is_none() {
+        bail!("secrets 'proxy' needs claude_here running on Linux: the sidecar runs this binary");
+    }
+    if uses_host_network(&cfg.docker_args)
+        || cfg.docker_args.iter().any(|a| {
+            a == "--network"
+                || a == "--net"
+                || a.starts_with("--network=")
+                || a.starts_with("--net=")
+        })
+    {
+        bail!("secrets 'proxy' sets the network itself; remove --network from docker_args");
+    }
+    spec.network = Some(format!("container:{}", plan.sidecar));
+    spec.env_files.clear();
+    spec.env
+        .retain(|(k, _)| !plan.placeholders.iter().any(|(p, _)| p == k));
+    spec.env.extend(plan.placeholders.iter().cloned());
+    spec.mounts.retain(|m| m.container != Path::new(CA_CRT));
+    spec.mounts.push(Mount::ro(&plan.ca_file, CA_CRT));
+    for (k, v) in CA_ENV {
+        if !spec.env.iter().any(|(e, _)| e == k) {
+            spec.env.push(((*k).to_string(), (*v).to_string()));
+        }
+    }
+    if !spec.extra_caps.iter().any(|c| c == "NET_ADMIN") {
+        spec.extra_caps.push("NET_ADMIN".into());
+    }
+    spec.env.extend([
+        ("CH_SECRETS_MODE".to_string(), "proxy".to_string()),
+        ("CH_PROXY_PORT".to_string(), crate::proxy::PORT.to_string()),
+        ("CH_PROXY_GID".to_string(), crate::proxy::GID.to_string()),
+    ]);
+    Ok(())
+}
+
+/// `docker run` arguments of the sidecar: this binary and its configuration
+/// mounted read-only into the session's image, no capabilities, the proxy's
+/// group, always the default runtime.
+pub fn sidecar_args(facts: &HostFacts, req: &RunRequest, plan: &ProxyPlan) -> Vec<String> {
+    let exe = facts
+        .exe
+        .as_ref()
+        .map_or_else(String::new, |p| p.display().to_string());
+    [
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        &plan.sidecar,
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        &format!("{}:{}", facts.uid, crate::proxy::GID),
+        "--read-only",
+        "--pids-limit",
+        "256",
+        "--memory",
+        "256m",
+        "-e",
+        "HOME=/tmp",
+        "-v",
+        &format!("{exe}:{SIDECAR_EXE}:ro"),
+        "-v",
+        &format!("{}:{SIDECAR_CONFIG}:ro", plan.config_file.display()),
+        "--entrypoint",
+        SIDECAR_EXE,
+        &req.image_tag,
+        "proxy",
+        "--config",
+        SIDECAR_CONFIG,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect()
+}
+
+/// A running sidecar; removed, with its files, when dropped.
+struct Sidecar {
+    name: String,
+    dir: PathBuf,
+}
+
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        let _ = Docker::default().output(&["rm", "-f", &self.name]);
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Write the CA and the sidecar's configuration (0600, in a 0700 directory)
+/// and start the sidecar. A sidecar that does not start stops the session:
+/// it never falls back to tokens in the container.
+fn start_sidecar(
+    docker: &Docker,
+    cfg: &Config,
+    paths: &HostPaths,
+    facts: &HostFacts,
+    req: &RunRequest,
+    plan: &ProxyPlan,
+    rules: Vec<crate::proxy::SecretRule>,
+) -> Result<Sidecar> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = plan
+        .config_file
+        .parent()
+        .map_or_else(|| paths.config_dir.clone(), Path::to_path_buf);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    let guard = Sidecar {
+        name: plan.sidecar.clone(),
+        dir: dir.clone(),
+    };
+    let ca = crate::proxy::ca::new_ca(&req.session_id)?;
+    let company = match &cfg.ca {
+        Some(c) => Some(
+            fs::read_to_string(paths.expand_tilde(c))
+                .with_context(|| format!("reading the company CA {c}"))?,
+        ),
+        None => None,
+    };
+    let bundle = format!("{}{}", ca.cert_pem, company.clone().unwrap_or_default());
+    fs::write(&plan.ca_file, bundle)
+        .with_context(|| format!("writing {}", plan.ca_file.display()))?;
+    let config = crate::proxy::ProxyConfig {
+        ca_name: ca.name,
+        ca_cert: ca.cert_pem,
+        ca_key: ca.key_pem,
+        secrets: rules,
+        extra_roots: company,
+    };
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&plan.config_file)
+        .with_context(|| format!("creating {}", plan.config_file.display()))?;
+    std::io::Write::write_all(
+        &mut f,
+        serde_json::to_string(&config)
+            .context("serializing the proxy config")?
+            .as_bytes(),
+    )?;
+    drop(f);
+    let args = sidecar_args(facts, req, plan);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    docker
+        .output(&refs)
+        .context("starting the secrets sidecar; the session does not start without it")?;
+    Ok(guard)
 }
 
 /// Assembly output.
@@ -342,15 +617,7 @@ pub fn assemble(
         mount_git_ignore(gi, &chome, &mut mounts, &mut env);
     }
 
-    let net_capture = cfg.net_capture && !uses_host_network(&cfg.docker_args);
-    if cfg.net_capture && !net_capture {
-        warnings.push("host networking requested via docker_args; network capture disabled".into());
-    }
-    if net_capture {
-        // Only this session's output directory, never the log directory: the
-        // captures of earlier sessions hold request headers (ADR 0008).
-        mounts.push(Mount::rw(paths.net_out_dir(&req.session_id), NET_OUT_DIR));
-    }
+    let net_capture = add_net_capture(cfg, paths, req, &mut mounts, &mut warnings);
 
     add_bundled_mounts(paths, facts, req, &chome, &mut mounts, &mut env);
     add_extra_mounts(cfg, paths, &rw, &mut mounts);
@@ -390,7 +657,7 @@ pub fn assemble(
 
     let claude_args = resume_args(req, facts, &mut warnings);
     let command = claude_command(facts.tty, req.yolo, &claude_args, &info);
-    let spec = RunSpec {
+    let mut spec = RunSpec {
         image: req.image_tag.clone(),
         container_name: container_name(&facts.cwd, &req.session_id),
         hostname: "claude-here".into(),
@@ -410,14 +677,39 @@ pub fn assemble(
         seccomp,
         volumes,
         runtime,
+        network: None,
         tty: facts.tty,
         command,
     };
+    req.proxy
+        .as_ref()
+        .map(|plan| proxy_session(cfg, facts, plan, &mut spec))
+        .transpose()?;
     Ok(Assembled {
         spec,
         info,
         warnings,
     })
+}
+
+/// Whether this session is recorded; mounts its output directory if so.
+fn add_net_capture(
+    cfg: &Config,
+    paths: &HostPaths,
+    req: &RunRequest,
+    mounts: &mut Vec<Mount>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let net_capture = cfg.net_capture && !uses_host_network(&cfg.docker_args);
+    if cfg.net_capture && !net_capture {
+        warnings.push("host networking requested via docker_args; network capture disabled".into());
+    }
+    if net_capture {
+        // Only this session's output directory, never the log directory: the
+        // captures of earlier sessions hold request headers (ADR 0008).
+        mounts.push(Mount::rw(paths.net_out_dir(&req.session_id), NET_OUT_DIR));
+    }
+    net_capture
 }
 
 /// `claude_yolo` together with a `full` git or cloud mode needs `--i-know`.
@@ -481,6 +773,7 @@ fn session_info(
         ssh,
         gh,
         phone: req.phone.clone(),
+        secrets: cfg.secrets,
     }
 }
 
@@ -1095,6 +1388,47 @@ fn ensure_onboarded(path: &Path) -> Result<()> {
     crate::init::write_json_object(path, &obj)
 }
 
+/// The one line every session starts with.
+fn print_banner(
+    cfg: &Config,
+    req: &RunRequest,
+    assembled: &Assembled,
+    git: &GitLayout,
+    yolo: bool,
+) {
+    let protected = if cfg.git_mode == GitMode::Ro {
+        format!(" ({} .git dir(s) read-only)", git.protected_dirs.len())
+    } else {
+        String::new()
+    };
+    let mcp = if req.mcp.is_empty() {
+        String::new()
+    } else {
+        format!(" | mcp {}", req.mcp.join(","))
+    };
+    eprintln!(
+        "claude_here: session {} | image {} | git {}{} | cloud {}{mcp} | net {}{}{} | phone {}",
+        printable_session_id(&req.session_id),
+        assembled.info.image,
+        cfg.git_mode,
+        protected,
+        cfg.cloud_mode,
+        match (cfg.net_mode, assembled.info.net_capture) {
+            (NetMode::Allowlist, true) => "allowlist, recorded",
+            (NetMode::Allowlist, false) => "allowlist",
+            (NetMode::Full, true) => "recorded",
+            (NetMode::Full, false) => "not recorded",
+        },
+        if cfg.secrets == Secrets::Proxy {
+            " | secrets proxy"
+        } else {
+            ""
+        },
+        if yolo { " | YOLO" } else { "" },
+        req.phone
+    );
+}
+
 /// Full run: build images, assemble, execute. Returns the container exit code.
 pub fn execute(
     cfg: &Config,
@@ -1132,7 +1466,14 @@ pub fn execute(
         toolchains: chain,
         mcp: Vec::new(),
         phone: crate::phone::new_number()?,
+        proxy: None,
     };
+    let proxy = if cfg.secrets == Secrets::Proxy {
+        Some(proxy_plan(paths, cfg, &facts, &req)?)
+    } else {
+        None
+    };
+    req.proxy = proxy.as_ref().map(|(plan, _)| plan.clone());
     // Assemble once for the mount list, grant the MCP servers, then assemble
     // again so the session info reports what was actually granted.
     let probe = assemble(cfg, paths, &facts, &git, &req)?;
@@ -1154,33 +1495,16 @@ pub fn execute(
     for w in &assembled.warnings {
         eprintln!("claude_here: note: {w}");
     }
-    let protected = if cfg.git_mode == GitMode::Ro {
-        format!(" ({} .git dir(s) read-only)", git.protected_dirs.len())
-    } else {
-        String::new()
+    print_banner(cfg, &req, &assembled, &git, yolo);
+    let sidecar = match proxy {
+        Some((plan, rules)) => Some(start_sidecar(
+            &docker, cfg, paths, &facts, &req, &plan, rules,
+        )?),
+        None => None,
     };
-    let mcp = if req.mcp.is_empty() {
-        String::new()
-    } else {
-        format!(" | mcp {}", req.mcp.join(","))
-    };
-    eprintln!(
-        "claude_here: session {} | image {} | git {}{} | cloud {}{mcp} | net {}{}",
-        printable_session_id(&req.session_id),
-        assembled.info.image,
-        cfg.git_mode,
-        protected,
-        cfg.cloud_mode,
-        match (cfg.net_mode, assembled.info.net_capture) {
-            (NetMode::Allowlist, true) => "allowlist, recorded",
-            (NetMode::Allowlist, false) => "allowlist",
-            (NetMode::Full, true) => "recorded",
-            (NetMode::Full, false) => "not recorded",
-        },
-        if yolo { " | YOLO" } else { "" }
-    );
     let gh_file = gh_env_file(paths, &req.session_id);
     if assembled.info.gh
+        && req.proxy.is_none()
         && let Some(token) = &facts.gh_token
     {
         crate::init::write_env_file(&gh_file, "GH_TOKEN", token)?;
@@ -1188,6 +1512,7 @@ pub fn execute(
     let switchboard = crate::phone::Switchboard::start(phone_root.clone(), req.phone.clone());
     let code = docker.run_inherit(&assembled.spec.to_args());
     switchboard.stop();
+    drop(sidecar);
     crate::phone::close_line(&phone_root, &req.phone);
     let _ = fs::remove_file(&gh_file);
     let _ = fs::remove_dir_all(paths.net_view_dir(&req.session_id));
@@ -1305,6 +1630,7 @@ mod tests {
             net_view: true,
             has_conversation: true,
             kata: KataHost::default(),
+            exe: None,
         }
     }
 
@@ -1325,6 +1651,7 @@ mod tests {
             toolchains: vec![],
             mcp: vec![],
             phone: "987-223323-2323".into(),
+            proxy: None,
         }
     }
 
@@ -1418,6 +1745,142 @@ mod tests {
             toolchains: toolchain::resolve(&owned).unwrap_or_default(),
             ..req()
         }
+    }
+
+    fn plan() -> ProxyPlan {
+        ProxyPlan {
+            sidecar: "claude_here-foo-abcd-secrets".into(),
+            placeholders: vec![
+                ("CLAUDE_CODE_OAUTH_TOKEN".into(), "sk-ant-oat01-ph".into()),
+                ("GH_TOKEN".into(), "gho_ph".into()),
+            ],
+            ca_file: "/home/axel/.config/claude_here/secrets/s/ca.pem".into(),
+            config_file: "/home/axel/.config/claude_here/secrets/s/proxy.json".into(),
+        }
+    }
+
+    /// In proxy mode no token file reaches the session: it gets placeholders,
+    /// the session CA, the sidecar's network namespace and the redirect switch.
+    #[test]
+    fn a_proxy_session_holds_placeholders_and_no_token() -> Result<()> {
+        let conf = cfg(ConfigFile {
+            secrets: Some(Secrets::Proxy),
+            git_mode: Some(GitMode::Full),
+            gh: Some(true),
+            ..Default::default()
+        });
+        let with_exe = HostFacts {
+            exe: Some("/usr/local/bin/claude_here".into()),
+            ..facts()
+        };
+        let request = RunRequest {
+            proxy: Some(plan()),
+            ..req()
+        };
+        let a = assemble(&conf, &paths(), &with_exe, &git(), &request)?;
+        assert!(a.spec.env_files.is_empty(), "{:?}", a.spec.env_files);
+        let s = a.spec.to_args().join(" ");
+        assert!(!s.contains("--env-file"));
+        assert!(!s.contains("gho_test"), "the real gh token never travels");
+        assert!(s.contains("--network container:claude_here-foo-abcd-secrets"));
+        assert!(!s.contains("--hostname"));
+        assert!(s.contains("-e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ph"));
+        assert!(s.contains("-e GH_TOKEN=gho_ph"));
+        assert!(s.contains(
+            "-v /home/axel/.config/claude_here/secrets/s/ca.pem:/usr/local/share/ca-certificates/claude_here.crt:ro"
+        ));
+        assert!(
+            s.contains("-e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/claude_here.crt")
+        );
+        assert!(s.contains("--cap-add NET_ADMIN"));
+        assert!(s.contains("-e CH_SECRETS_MODE=proxy"));
+        assert!(s.contains("-e CH_PROXY_GID=65532"));
+        assert_eq!(a.info.secrets, Secrets::Proxy);
+
+        let args = sidecar_args(&with_exe, &request, &plan()).join(" ");
+        assert!(args.starts_with("run -d --rm --name claude_here-foo-abcd-secrets --cap-drop ALL"));
+        assert!(args.contains("--user 1000:65532"));
+        assert!(args.contains(
+            "-v /usr/local/bin/claude_here:/usr/local/lib/claude_here/claude_here-proxy:ro"
+        ));
+        assert!(args.ends_with("claude_here:base proxy --config /run/claude_here/proxy.json"));
+        assert!(
+            !args.contains("--runtime"),
+            "the sidecar always runs on runc"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_mode_refuses_what_it_cannot_honour() {
+        let conf = cfg(ConfigFile {
+            secrets: Some(Secrets::Proxy),
+            ..Default::default()
+        });
+        let request = RunRequest {
+            proxy: Some(plan()),
+            ..req()
+        };
+        let err = assemble(&conf, &paths(), &facts(), &git(), &request)
+            .err()
+            .map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("needs claude_here running on Linux"), "{err}");
+        let with_net = cfg(ConfigFile {
+            secrets: Some(Secrets::Proxy),
+            docker_args: vec!["--network".into(), "x".into()],
+            ..Default::default()
+        });
+        let with_exe = HostFacts {
+            exe: Some("/bin/claude_here".into()),
+            ..facts()
+        };
+        let err = assemble(&with_net, &paths(), &with_exe, &git(), &request)
+            .err()
+            .map_or_else(String::new, |e| e.to_string());
+        assert!(err.contains("remove --network"), "{err}");
+    }
+
+    #[test]
+    fn placeholders_keep_the_shape_of_the_token() {
+        assert_eq!(
+            placeholder_for("sk-ant-oat01-abcdefghijklmnop", "ff00"),
+            "sk-ant-oat01-ff00"
+        );
+        assert_eq!(placeholder_for("gho_abcdef", "ff00"), "gho_ff00");
+        assert_eq!(placeholder_for("plainsecret", "ff00"), "ff00");
+    }
+
+    #[test]
+    fn proxy_plan_finds_the_tokens_and_gives_each_a_placeholder() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let token = tmp.path().join("token");
+        fs::write(&token, "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-real\n")?;
+        let conf = cfg(ConfigFile {
+            secrets: Some(Secrets::Proxy),
+            git_mode: Some(GitMode::Full),
+            gh: Some(true),
+            ..Default::default()
+        });
+        let f = HostFacts {
+            token_file: Some(token),
+            ..facts()
+        };
+        let (p, rules) = proxy_plan(&paths(), &conf, &f, &req())?;
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].name, "CLAUDE_CODE_OAUTH_TOKEN");
+        assert_eq!(rules[0].secret, "sk-ant-oat01-real");
+        assert!(rules[0].placeholder.starts_with("sk-ant-oat01-"));
+        assert_ne!(rules[0].placeholder, rules[0].secret);
+        assert_eq!(rules[0].hosts, vec!["api.anthropic.com"]);
+        assert_eq!(rules[1].name, "GH_TOKEN");
+        assert_eq!(rules[1].secret, "gho_test");
+        assert!(p.sidecar.ends_with("-secrets"));
+        assert_eq!(p.placeholders.len(), 2);
+        assert!(
+            p.config_file
+                .ends_with("secrets/20260919-120000-abcd/proxy.json")
+        );
+        Ok(())
     }
 
     /// Only this number's inbox and outbox reach the container, the number is

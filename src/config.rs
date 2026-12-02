@@ -152,6 +152,44 @@ impl FromStr for NetMode {
     }
 }
 
+/// Where the session's bearer tokens live (here-1039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Secrets {
+    /// In the container's environment, from per-run env-files.
+    #[default]
+    Env,
+    /// In a sidecar only; the container holds placeholders.
+    Proxy,
+}
+
+impl Secrets {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Env => "env",
+            Self::Proxy => "proxy",
+        }
+    }
+}
+
+impl fmt::Display for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Secrets {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "env" => Ok(Self::Env),
+            "proxy" => Ok(Self::Proxy),
+            other => bail!("unknown secrets mode '{other}' (expected env or proxy)"),
+        }
+    }
+}
+
 /// The OCI runtime the session container runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -281,6 +319,8 @@ pub struct ConfigFile {
     pub net_mode: Option<NetMode>,
     /// `kata` runs the session in a Kata Containers microVM.
     pub runtime: Option<Runtime>,
+    /// `proxy` keeps the bearer tokens in a sidecar, out of the container.
+    pub secrets: Option<Secrets>,
     pub ssh: Option<bool>,
     pub gh: Option<bool>,
     pub net_capture: Option<bool>,
@@ -351,6 +391,7 @@ impl ConfigFile {
             cloud_mode,
             net_mode,
             runtime,
+            secrets,
             ssh,
             gh,
             net_capture,
@@ -402,6 +443,7 @@ pub struct Config {
     pub cloud_mode: CloudMode,
     pub net_mode: NetMode,
     pub runtime: Runtime,
+    pub secrets: Secrets,
     pub ssh: bool,
     pub gh: bool,
     pub net_capture: bool,
@@ -470,6 +512,7 @@ impl From<ConfigFile> for Config {
             cloud_mode: f.cloud_mode.unwrap_or_default(),
             net_mode: f.net_mode.unwrap_or_default(),
             runtime: f.runtime.unwrap_or_default(),
+            secrets: f.secrets.unwrap_or_default(),
             ssh: f.ssh.unwrap_or(false),
             gh: f.gh.unwrap_or(false),
             net_capture: f.net_capture.unwrap_or(false),
@@ -751,6 +794,10 @@ isolated = true
         assert_eq!("kata".parse::<Runtime>().ok(), Some(Runtime::Kata));
         assert_eq!("runc".parse::<Runtime>().ok(), Some(Runtime::Runc));
         assert!("gvisor".parse::<Runtime>().is_err());
+        assert_eq!("proxy".parse::<Secrets>().ok(), Some(Secrets::Proxy));
+        assert_eq!(Secrets::Proxy.to_string(), "proxy");
+        assert!("vault".parse::<Secrets>().is_err());
+        assert_eq!(Config::from(ConfigFile::default()).secrets, Secrets::Env);
         assert_eq!(Config::from(ConfigFile::default()).runtime, Runtime::Runc);
         let kata: ConfigFile = toml::from_str("runtime = \"kata\"").unwrap_or_default();
         assert_eq!(Config::from(kata).runtime, Runtime::Kata);
