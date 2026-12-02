@@ -76,6 +76,9 @@ pub struct ToolchainFlags {
     /// Rootless podman with the docker CLI and API socket: nested containers, testcontainers (alias: --podman).
     #[arg(long, visible_alias = "podman", help_heading = "Toolchains")]
     pub docker: bool,
+    /// Atlassian Teamwork Graph CLI: Jira, Confluence, Bitbucket, JSM (alias: --atlassian).
+    #[arg(long, visible_alias = "atlassian", help_heading = "Toolchains")]
+    pub twg: bool,
 }
 
 impl ToolchainFlags {
@@ -99,6 +102,7 @@ impl ToolchainFlags {
             (self.gcloud, "gcloud"),
             (self.azure, "azure"),
             (self.docker, "docker"),
+            (self.twg, "twg"),
         ] {
             if on {
                 v.push(name.to_string());
@@ -474,6 +478,8 @@ const BOOL_FLAGS: &[&str] = &[
     "--az",
     "--docker",
     "--podman",
+    "--twg",
+    "--atlassian",
     "--ssh",
     "--gh",
     "--net-log",

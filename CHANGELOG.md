@@ -2,6 +2,9 @@
 
 ## [0.7.0]
 
+### Added
+- `--twg` (alias `--atlassian`): Atlassian's Teamwork Graph CLI with its agent skills and telemetry off. `~/.config/twg` is mounted under `--cloud ro|full`, and `ro` allows read commands only. Images are rebuilt, because the entrypoint changed ([here-1038](https://github.com/paxel/claude-here/issues/61)).
+
 ### Changed
 - Each session's `/tmp` lives under `~/.cache/claude_here/tmp/` on disk instead of the host's `/tmp`, so it no longer takes RAM where `/tmp` is a tmpfs ([here-1037](https://github.com/paxel/claude-here/issues/59)).
 

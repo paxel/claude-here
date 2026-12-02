@@ -227,7 +227,7 @@ RUN npm install -g @anthropic-ai/mcp-inspector
 
 | Flag | Meaning |
 |------|---------|
-| `--rust`, `--jvm`, `--dart`, `--node`, `--python`, `--go`, `--cpp`, `--uv`, `--android`, `--docs`, `--k8s`, `--terraform`, `--aws`, `--gcloud`, `--azure`, `--docker` | Enable a toolchain; any combination. `-t NAME` does the same. `claude_here toolchains` lists them |
+| `--rust`, `--jvm`, `--dart`, `--node`, `--python`, `--go`, `--cpp`, `--uv`, `--android`, `--docs`, `--k8s`, `--terraform`, `--aws`, `--gcloud`, `--azure`, `--docker`, `--twg` | Enable a toolchain; any combination. `-t NAME` does the same. `claude_here toolchains` lists them |
 | `--image NAME` | Run a custom local image instead of the toolchain chain (must have `claude` in `PATH`) |
 | `--cloud none\|ro\|full` | Cloud mode (see below). Default `none` |
 | `--net full\|allowlist` | Network mode. Default `full` |
@@ -277,7 +277,7 @@ file, not the account.
 | Mode | Enforcement | What Claude can do |
 |------|-------------|--------------------|
 | `none` (default) | no credentials are mounted at all | write, render and validate: `helm template`, `kustomize build`, `terraform validate`, edit manifests and IaC. No live system is reachable |
-| `ro` | shims at the front of `PATH` for `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az` | read verbs: `get`, `describe`, `logs`, `top`, `plan`, `template`, `list`… Denied: every mutation, and `kubectl exec`/`port-forward` — arbitrary execution in a pod and a network bridge |
+| `ro` | shims at the front of `PATH` for `kubectl`, `helm`, `terraform`, `aws`, `gcloud`, `az`, `twg` | read verbs: `get`, `describe`, `logs`, `top`, `plan`, `template`, `list`… Denied: every mutation, and `kubectl exec`/`port-forward` — arbitrary execution in a pod and a network bridge |
 | `full` | none | everything, including destroying infrastructure |
 
 ```sh
@@ -288,8 +288,14 @@ claude_yolo --cloud full --i-know            # yolo + full needs the opt-in
 ```
 
 Credentials need no flags of their own: `~/.kube` is mounted when `k8s` is
-enabled and the mode is not `none`, and likewise `~/.aws`, `~/.config/gcloud`
-and `~/.azure` with their toolchains. The mode is written by the root phase to
+enabled and the mode is not `none`, and likewise `~/.aws`, `~/.config/gcloud`,
+`~/.azure` and `~/.config/twg` with their toolchains.
+
+twg's login reaches the container only when it is kept in twg's `file` storage
+(`auth.conf`, the default). A login in the keychain (`TWG_SECRET_STORE=keychain`)
+stays on the host; `twg auth storage` moves it. Under `--net allowlist`, `--twg`
+allows Atlassian's API, login and CLI hosts and Bitbucket's API; add your own
+site with `--net-allow <site>.atlassian.net`. The mode is written by the root phase to
 `/etc/claude_here/cloud_mode`, where the sandbox user cannot change it, and it
 is stated in the appended system prompt.
 
@@ -405,6 +411,7 @@ in `.claude_here/config.toml` once.
 | `gcloud` | Google Cloud CLI (~1GB) | — |
 | `azure` (`az`) | Azure CLI | — |
 | `docker` (`podman`) | rootless podman, `docker` CLI shim, Docker API socket — nested containers, testcontainers (see below) | named volume per project |
+| `twg` (`atlassian`) | Atlassian Teamwork Graph CLI (Jira, Confluence, Bitbucket, JSM) and its agent skills, telemetry off | — |
 
 The base image holds Debian trixie slim, git,
 gh, curl, ripgrep, fd, jq, graphviz, python3 + pip/venv, build-essential,

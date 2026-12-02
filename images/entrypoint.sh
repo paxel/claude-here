@@ -58,16 +58,17 @@ if [ "${CH_NET_CAPTURE}" = "1" ]; then
   TCPDUMP_PID=$!
 fi
 
+run_as_user() {
+  env HOME="${HOME_DIR}" USER="${CH_USER}" LOGNAME="${CH_USER}" \
+    setpriv --reuid="${CH_UID}" --regid="${CH_GID}" --init-groups -- "$@"
+}
+
 # The bundled skills and language servers live in a read-only mount. Copy the
 # skills into the persistent home (they must be writable-adjacent to be found)
 # and register the marketplace once per plugin version, as the sandbox user.
 if [ -n "${CH_PLUGIN_DIR}" ] && [ -d "${CH_PLUGIN_DIR}" ]; then
   want="$(cat "${CH_PLUGIN_DIR}/.hash" 2>/dev/null || echo none)"
   have="$(cat "${HOME_DIR}/.claude/.claude_here_plugin" 2>/dev/null || echo none)"
-  run_as_user() {
-    env HOME="${HOME_DIR}" USER="${CH_USER}" LOGNAME="${CH_USER}" \
-      setpriv --reuid="${CH_UID}" --regid="${CH_GID}" --init-groups -- "$@"
-  }
   if [ "${want}" != "${have}" ]; then
     run_as_user mkdir -p "${HOME_DIR}/.claude/skills"
     run_as_user rm -rf "${HOME_DIR}/.claude/skills/claude_here"
@@ -83,6 +84,41 @@ if [ -n "${CH_PLUGIN_DIR}" ] && [ -d "${CH_PLUGIN_DIR}" ]; then
     fi
     run_as_user sh -c "printf '%s\n' \"${want}\" > \"${HOME_DIR}/.claude/.claude_here_plugin\""
   fi
+fi
+
+# twg's skills come with the twg layer. Each one is copied into the shared
+# ~/.claude/skills when this image has them, and the ones a twg image put there
+# are removed when it has not. The marker holds the version, then the names.
+TWG_SKILLS=/usr/local/share/claude_here/twg-skills
+twg_marker="${HOME_DIR}/.claude/.claude_here_twg_skills"
+twg_remove_listed() {
+  [ -f "${twg_marker}" ] || return 0
+  tail -n +2 "${twg_marker}" | while read -r name; do
+    case "${name}" in
+      ""|*/*|.*) ;;
+      *) run_as_user rm -rf "${HOME_DIR}/.claude/skills/${name}" ;;
+    esac
+  done
+}
+if [ -d "${TWG_SKILLS}" ]; then
+  want="$(head -n 1 "${TWG_SKILLS}/.version" 2>/dev/null || echo none)"
+  have="$(head -n 1 "${twg_marker}" 2>/dev/null || echo none)"
+  if [ "${want}" != "${have}" ]; then
+    twg_remove_listed
+    run_as_user mkdir -p "${HOME_DIR}/.claude/skills"
+    names=""
+    for d in "${TWG_SKILLS}"/*/; do
+      name="$(basename "${d}")"
+      run_as_user rm -rf "${HOME_DIR}/.claude/skills/${name}"
+      run_as_user cp -r "${d}" "${HOME_DIR}/.claude/skills/${name}"
+      names="${names}${name}
+"
+    done
+    run_as_user sh -c 'printf "%s\n%s" "$1" "$2" > "$3"' _ "${want}" "${names}" "${twg_marker}"
+  fi
+elif [ -f "${twg_marker}" ]; then
+  twg_remove_listed
+  run_as_user rm -f "${twg_marker}"
 fi
 
 # Containers inside the sandbox (ADR 0010): rootless podman as the sandbox
