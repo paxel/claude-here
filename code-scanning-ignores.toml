@@ -423,3 +423,12 @@ path = "images/toolchains/twg.dockerfile"
 ignoreUntil = 2027-05-21
 reason = """FROM ${BASE} names the local base image that claude_here builds on the user's \
 machine; there is no registry digest to pin it by. Its own FROM is pinned by digest."""
+
+# The documentation site's build script (here-1042).
+[[IgnoredAlerts]]
+tool = "SonarQube Cloud"
+rule = "jssecurity:S6549"
+path = "scripts/build-site.js"
+ignoreUntil = 2027-05-21
+reason = """The local preview server resolves the requested path and refuses anything outside \
+the output directory before it touches the file system."""

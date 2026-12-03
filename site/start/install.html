@@ -36,7 +36,7 @@
 </table>
 <p>
   Everywhere: BuildKit (the default for years; claude_here sets <code>DOCKER_BUILDKIT=1</code>
-  itself), and Claude Code on the <em>same</em> machine for the one-time
+  itself, and the images use <code>RUN --mount=type=cache</code>), and Claude Code on the <em>same</em> machine for the one-time
   <code>claude setup-token</code>.
 </p>
 

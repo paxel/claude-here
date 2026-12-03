@@ -14,7 +14,8 @@ claude_here update --base   # also the OS packages of the base image (--no-cache
   new release rebuilds one small layer and nothing below it. claude_here checks for a release once
   a day, after a session, and caches the answer in
   <code>~/.config/claude_here/claude-version.json</code>. The version comes from where Claude's
-  own <code>install.sh</code> reads it. When a newer release is known, the next interactive start
+  own <code>install.sh</code> reads it,
+  <code>https://downloads.claude.ai/claude-code-releases/latest</code>. When a newer release is known, the next interactive start
   asks:
 </p>
 <pre><code>claude_here: Claude Code 2.1.274 -&gt; 2.1.282 available. Update now? [y/N]</code></pre>

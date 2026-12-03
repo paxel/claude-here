@@ -39,7 +39,7 @@ net_allow = ["internal.registry.example.com"]</code></pre>
   Recording is off by default. With <code>net_capture = true</code> or <code>--net-log</code> (and
   no host networking), a session leaves
   <code>~/.config/claude_here/logs/net/&lt;session&gt;.pcap</code> and a
-  <code>.session.json</code>. A <code>tcpdump</code> owned by a separate user writes it; the
+  <code>.session.json</code>; the <code>.summary.json</code> beside them is written later. A <code>tcpdump</code> owned by a separate user writes it; the
   sandbox user cannot stop it, and only this session's output directory is mounted.
 </p>
 <p>

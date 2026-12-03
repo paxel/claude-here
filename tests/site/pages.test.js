@@ -23,7 +23,9 @@ void test("the flags page names every claude_here flag", () => {
   const flags = [...rustList(cli, "VALUE_FLAGS"), ...rustList(cli, "BOOL_FLAGS")];
   assert.ok(flags.length > 40, `the flag lists were read (${String(flags.length)})`);
   const page = read("site/reference/flags.html");
-  const missing = flags.filter((flag) => !page.includes(`<code>${flag}`));
+  // A flag is followed by the end of its code span or by its value, never by more of a name:
+  // --net must not pass on --net-allow.
+  const missing = flags.filter((flag) => !new RegExp(`<code>${flag}(</code>| )`).test(page));
   assert.deepEqual(missing, []);
 });
 
