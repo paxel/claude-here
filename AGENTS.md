@@ -40,7 +40,8 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * `src/proxy/` — the secrets sidecar (`claude_here proxy`): SNI, HTTP header rewriting, the session CA (ADR 0012).
 * `site/` — the documentation site's pages (HTML fragments with a front-matter comment) and
   assets; `scripts/build-site.js` builds one version, `scripts/build-site-all.js` every release
-  tag that carries a site; `tests/site/` tests both and checks the pages against the code.
+  tag that carries a site; `tests/site/` tests both and checks the pages against the code, and
+  `tests/ui/` tests the site's browser script in Chromium.
 * `images/` — `Dockerfile.base`, `toolchains/<name>.dockerfile`, `entrypoint.sh`, `git-shim.sh`, `cloud-shim.sh`, `net-allowlist.sh`, `net-summary.sh`, `seccomp-default.json`, `skills/` (all embedded with `include_str!`).
 
 ## Rules
@@ -85,6 +86,14 @@ version `.nvmrc` pins:
 npm ci --ignore-scripts
 npx prettier --check . && npx eslint --max-warnings 0 . && npx tsc --noEmit
 npm run test:coverage
+```
+
+A change to `site/assets/site.js` or `tests/ui/` also needs the browser tests. Playwright builds
+and serves the site itself; where the host lacks Chromium's libraries, run them in Playwright's
+image of the installed version:
+
+```sh
+npx playwright install chromium && UI_COVERAGE=1 npx playwright test
 ```
 
 A change under `images/` also needs the Docker integration tests, which CI runs after the

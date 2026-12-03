@@ -13,3 +13,10 @@ floor = 80.74
 name = "site"
 lcov = "coverage/site.lcov"
 floor = 95.75
+
+# The documentation site's browser script, site/assets/site.js, measured by the Playwright
+# tests in tests/ui/ (UI_COVERAGE=1).
+[[parts]]
+name = "ui"
+lcov = "coverage/ui.lcov"
+floor = 92.33

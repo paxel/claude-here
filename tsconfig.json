@@ -16,5 +16,13 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["types", "site/assets", "scripts", "tests/site", "eslint.config.js"]
+  "include": [
+    "types",
+    "site/assets",
+    "scripts",
+    "tests/site",
+    "eslint.config.js",
+    "tests/ui",
+    "playwright.config.js"
+  ]
 }
