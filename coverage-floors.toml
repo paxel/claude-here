@@ -6,4 +6,4 @@
 [[parts]]
 name = "rust"
 lcov = "coverage/rust.lcov"
-floor = 79.59
+floor = 80.74
