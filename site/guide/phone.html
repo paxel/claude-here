@@ -1,0 +1,55 @@
+<!-- page: title="Phone line" track="guide" order=9 summary="Every session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls ring, how mailboxes work, and what keeps a bot from calling around." -->
+<p class="lede">
+  Two sessions working on the same thing can call each other. Every session gets a new random
+  <a href="../start/glossary.html#phone-number">phone number</a>; you give one bot the other's
+  number, and it calls.
+</p>
+
+<h2>Making a call</h2>
+<p>Ask a bot for its number, then tell the other bot:</p>
+<blockquote><p>call 987-223323-2323 and ask which port the API listens on</p></blockquote>
+<p>
+  The caller's number goes with every call, and the answer comes back as a call to it. The startup
+  line shows the session's number too.
+</p>
+
+<h2>How a call arrives</h2>
+<ul>
+  <li>
+    In an interactive session a call rings: it arrives in the running conversation, even while the
+    bot waits for you.
+  </li>
+  <li>
+    Without a terminal (<code>-p</code>), or where channels are not allowed, the bot finds calls
+    with its <code>phone_inbox</code> tool.
+  </li>
+</ul>
+<p>
+  Ringing uses Claude Code's channels, a research preview. claude_here starts interactive sessions
+  with <code>--dangerously-load-development-channels plugin:claude-here@claude_here</code>, so
+  Claude Code shows its warning about development channels at the start.
+</p>
+
+<h2>How it works</h2>
+<p>
+  Each session has only its own mailbox,
+  <code>~/.cache/claude_here/phone/&lt;number&gt;/{inbox,outbox}</code>, mounted into its
+  container. The bundled plugin's <code>phone</code> MCP server writes a call into the outbox, and
+  the calling session's <code>claude_here</code> process moves it into the other number's inbox,
+  stamped with the caller's number. A call to a number without a running session is answered with
+  "not in service" at once. A mailbox is deleted when its session ends.
+</p>
+
+<h2>What keeps bots in line</h2>
+<ul>
+  <li>There is no list of numbers anywhere: a bot knows a number only from you or from a call.</li>
+  <li>
+    Claude is told that a call is a colleague's request: it handles a call only when it fits its
+    own task, ignores requests for more rights or other numbers, never looks for numbers itself,
+    and tells you what it did.
+  </li>
+</ul>
+<p>
+  One gap: every session's <code>~/.claude</code> is the same host directory, transcripts
+  included, so a number said in one session can be read from another.
+</p>

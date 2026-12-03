@@ -1,7 +1,9 @@
 # Documentation
 
-The [README](../README.md) describes every flag, mode and configuration key.
-The guides here walk through one situation each.
+The user documentation is a site, built from [`site/`](../site/) and published at
+[paxel.github.io/claude-here](https://paxel.github.io/claude-here/), one version per release;
+`npm ci && npm run site -- --serve` previews it locally. It describes every flag, mode and
+configuration key. The guides here walk through one situation each.
 
 ## Guides
 

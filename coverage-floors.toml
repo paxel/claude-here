@@ -7,3 +7,9 @@
 name = "rust"
 lcov = "coverage/rust.lcov"
 floor = 80.74
+
+# The documentation site build in scripts/, measured by the site tests (npm run test:coverage).
+[[parts]]
+name = "site"
+lcov = "coverage/site.lcov"
+floor = 95.75

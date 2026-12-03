@@ -9,6 +9,7 @@
 - `--secrets proxy` (or `secrets = "proxy"`) keeps Claude's token, `GH_TOKEN` and `TWG_TOKEN` in a sidecar, on Linux. The session holds placeholders, and only requests to the hosts that need a token are decrypted to add it ([here-1039](https://github.com/paxel/claude-here/issues/62)).
 
 ### Changed
+- The documentation moved from the README to a site at [paxel.github.io/claude-here](https://paxel.github.io/claude-here/), one version per release, with a Start, a Guide and a Reference section ([here-1042](https://github.com/paxel/claude-here/issues/66)).
 - Each session's `/tmp` lives under `~/.cache/claude_here/tmp/` on disk instead of the host's `/tmp`, so it no longer takes RAM where `/tmp` is a tmpfs ([here-1037](https://github.com/paxel/claude-here/issues/59)).
 
 ### Security

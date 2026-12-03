@@ -1,7 +1,9 @@
 name: CI
 
 # claude-here's gates. The standard's part comes from paxel/gates: the OSV gate, the Rust gate
-# (format, lint set, clippy, tests, coverage ratchet) and SonarQube Cloud. The Docker
+# (format, lint set, clippy, tests, coverage ratchet), the TypeScript gate for the documentation
+# site's JavaScript (prettier, eslint, tsc, the site tests, coverage ratchet) and SonarQube
+# Cloud. The Docker
 # integration job is claude-here's own (docs/adr/0011-move-to-gates.md).
 # A branch gets its run through its pull request; a run per push as well would be the same
 # jobs twice, and SonarQube Cloud analyses only the default branch and pull requests.
@@ -30,6 +32,13 @@ jobs:
   rust:
     uses: paxel/gates/.github/workflows/rust.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
 
+  # The documentation site is plain JavaScript, type-checked by tsc (checkJs). The part is named
+  # site: the gate's tests are the site tests, which measure the site build in scripts/.
+  ts:
+    uses: paxel/gates/.github/workflows/ts.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+    with:
+      packages: site .
+
   # The real-image checks: the base and toolchain layers build on the runner's daemon, the
   # entrypoint runs, rootless podman starts inside the sandbox (ADR 0010) and a mounted CA
   # lands in the bundle (ADR 0009). The shared Rust gate has no Docker.
@@ -47,8 +56,10 @@ jobs:
       - run: sysctl kernel.apparmor_restrict_unprivileged_userns || true
       - run: cargo test --locked --test integration -- --ignored --test-threads=1 docker_toolchain ca_is
 
+  # After the jobs that measure: it reads coverage/rust.lcov and coverage/site.lcov from their
+  # artifacts (sonar-project.properties).
   sonar:
-    needs: rust
+    needs: [rust, ts]
     uses: paxel/gates/.github/workflows/sonar.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
     secrets:
       sonar-token: ${{ secrets.SQ_TOKEN }}

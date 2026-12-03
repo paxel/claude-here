@@ -2,7 +2,7 @@
 # a testcontainers suite and Kubernetes manifests.
 #
 # Toolchains are layers in a fixed order whatever order they are listed in;
-# `claude_here toolchains` shows it. See docs/testcontainers.md for --docker.
+# `claude_here toolchains` shows it. See https://paxel.github.io/claude-here/guide/containers.html for --docker.
 
 toolchains = ["jvm", "node", "docker", "k8s"]
 

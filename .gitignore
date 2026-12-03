@@ -1,2 +1,4 @@
 /target
 /coverage
+node_modules/
+site-dist/
