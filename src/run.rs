@@ -813,8 +813,8 @@ fn allowed_domains(cfg: &Config, chain: &[&Toolchain]) -> Vec<String> {
 
 /// `claude` plus the sandbox paragraph appended to its system prompt. A
 /// session with a phone line gets the phone server from the bundled plugin's
-/// directory under the container home `chome` through `--mcp-config`; without
-/// one no phone server runs.
+/// directory under the container home `chome` through `--mcp-config`, and the
+/// hooks that deliver its calls through `--settings`; without one neither runs.
 fn claude_command(
     yolo: bool,
     claude_args: &[String],
@@ -827,9 +827,12 @@ fn claude_command(
     }
     command.extend(["--append-system-prompt".to_string(), info.system_prompt()]);
     if !info.phone.is_empty() {
+        let plugin = chome.join(crate::plugin::CONTAINER_DIR);
         command.extend([
             "--mcp-config".to_string(),
-            crate::plugin::phone_mcp_config(&chome.join(crate::plugin::CONTAINER_DIR)).to_string(),
+            crate::plugin::phone_mcp_config(&plugin).to_string(),
+            "--settings".to_string(),
+            crate::plugin::phone_settings(&plugin).to_string(),
         ]);
     }
     command.extend(claude_args.iter().cloned());
@@ -2002,6 +2005,16 @@ mod tests {
             config["mcpServers"]["phone"]["args"][0],
             "/home/ni/.claude_here/plugin/phone/server.py"
         );
+        let settings = args
+            .iter()
+            .position(|a| a == "--settings")
+            .and_then(|i| args.get(i + 1))
+            .ok_or_else(|| anyhow::anyhow!("no --settings"))?;
+        let settings: serde_json::Value = serde_json::from_str(settings)?;
+        assert_eq!(
+            settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "python3 /home/ni/.claude_here/plugin/phone/server.py hook stop"
+        );
 
         let none = RunRequest {
             phone: String::new(),
@@ -2012,6 +2025,7 @@ mod tests {
         assert!(!no_line_args.contains("/phone/"));
         assert!(!no_line_args.contains("CLAUDE_HERE_PHONE="));
         assert!(!no_line_args.contains("--mcp-config"));
+        assert!(!no_line_args.contains("--settings"));
         Ok(())
     }
 

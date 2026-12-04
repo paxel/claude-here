@@ -35,6 +35,27 @@ const SKILLS: &[(&str, &str)] = &[
 /// The phone line's MCP server (here-1041), run by the container's python3.
 pub(crate) const PHONE_SERVER: &str = include_str!("../images/phone-server.py");
 
+/// The `--settings` of a session with a phone line: hooks that put waiting
+/// calls into the conversation, with every prompt the user sends
+/// (`UserPromptSubmit`) and before the bot stops (`Stop`), so calls are seen
+/// without channels and without polling. Per session for the same reason as
+/// [`phone_mcp_config`].
+pub fn phone_settings(plugin: &Path) -> Value {
+    let server = plugin.join("phone").join("server.py");
+    let hook = |event: &str| {
+        json!([{ "hooks": [{
+            "type": "command",
+            "command": format!("python3 {} hook {event}", server.display()),
+        }]}])
+    };
+    json!({
+        "hooks": {
+            "UserPromptSubmit": hook("prompt"),
+            "Stop": hook("stop"),
+        }
+    })
+}
+
 /// The `--mcp-config` of a session with a phone line: the phone server from
 /// the plugin directory `plugin` (as the container sees it), started by Claude
 /// Code with the session's environment, so it finds its number and mailbox.
@@ -221,6 +242,15 @@ mod tests {
         let server = fs::read_to_string(dir.path().join("phone/server.py"))?;
         assert!(server.contains("phone_inbox"));
         assert!(!server.contains("claude/channel"));
+        let hooks = phone_settings(Path::new("/p"));
+        assert_eq!(
+            hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+            "python3 /p/phone/server.py hook prompt"
+        );
+        assert_eq!(
+            hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "python3 /p/phone/server.py hook stop"
+        );
         let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"));
         assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
         assert_eq!(

@@ -510,6 +510,59 @@ mod tests {
         Ok(())
     }
 
+    /// The hooks put a waiting call into the conversation once: as context of
+    /// the next prompt, or as the reason the bot may not stop yet; with
+    /// nothing waiting they print nothing and let it stop.
+    #[test]
+    fn the_phone_hooks_hand_over_each_call_once() -> Result<()> {
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("phone");
+        let (a, b) = ("111-111111-1111", "222-222222-2222");
+        open_line(&root, a)?;
+        let script = dir.path().join("server.py");
+        fs::write(&script, crate::plugin::PHONE_SERVER)?;
+        let inbox = mailbox(&root, a).join("inbox");
+        let hook = |event: &str| -> Result<String> {
+            let out = Command::new("python3")
+                .arg(&script)
+                .args(["hook", event])
+                .env("CLAUDE_HERE_PHONE", a)
+                .env("CLAUDE_HERE_PHONE_INBOX", &inbox)
+                .stdin(Stdio::null())
+                .output()?;
+            Ok(String::from_utf8(out.stdout)?)
+        };
+
+        fs::write(
+            inbox.join("x.json"),
+            format!(r#"{{"from":"{b}","message":"what is the port?"}}"#),
+        )?;
+        let prompt: serde_json::Value = serde_json::from_str(&hook("prompt")?)?;
+        let context = prompt["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or_default();
+        assert_eq!(
+            prompt["hookSpecificOutput"]["hookEventName"],
+            "UserPromptSubmit"
+        );
+        assert!(context.contains(&format!("Call from {b}:\nwhat is the port?")));
+        assert!(context.contains("not from the user"));
+        assert!(inbox.join("seen/x.json").exists());
+        assert_eq!(hook("prompt")?, "");
+
+        fs::write(
+            inbox.join("y.json"),
+            format!(r#"{{"from":"{b}","message":"done"}}"#),
+        )?;
+        let stop: serde_json::Value = serde_json::from_str(&hook("stop")?)?;
+        assert_eq!(stop["decision"], "block");
+        assert!(stop["reason"].as_str().unwrap_or_default().contains("done"));
+        assert_eq!(hook("stop")?, "");
+        Ok(())
+    }
+
     #[test]
     fn open_line_refuses_what_is_not_a_number() {
         let dir = tempfile::tempdir().ok();

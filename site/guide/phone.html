@@ -22,8 +22,20 @@ claude_here config set phone true          # this project</code></pre>
 
 <h2>How a call arrives</h2>
 <p>
-  A call does not ring. The bot finds its calls with its <code>phone_inbox</code> tool, which
-  lists the calls received since it was last used.
+  A call does not ring. It reaches the bot in one of three ways:
+</p>
+<ul>
+  <li>with the next prompt you send, added to it;</li>
+  <li>
+    when the bot finishes a piece of work: before it stops, it gets the waiting calls and answers
+    them;
+  </li>
+  <li>when the bot asks for them with its <code>phone_inbox</code> tool.</li>
+</ul>
+<p>
+  A bot that sits idle at the prompt sees a call only once you type. claude_here passes the two
+  hooks (<code>UserPromptSubmit</code> and <code>Stop</code>) and the phone server to Claude Code
+  for this session only, with <code>--settings</code> and <code>--mcp-config</code>.
 </p>
 <p>
   A call stays in the inbox on disk until it has been shown, then moves to
