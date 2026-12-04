@@ -1,38 +1,24 @@
-<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.7 to 0.8.0: each project's transcripts and prompt history are its own, and the phone line is opt-in, no longer rings and loses no call." -->
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.8 to 0.9.0: with --phone-channels a call rings again through Claude Code's channels, and a call is no longer lost when its hand-over fails." -->
 <p class="lede">
-  0.8.0 keeps each project's transcripts and prompt history to itself and makes the phone line
-  something you ask for. This page is the short version of the
+  0.9.0 lets the phone ring again where Claude Code's channels are allowed, next to the hooks that
+  carry calls where they are not. This page is the short version of the
   <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
 </p>
 
-<h2>Before you upgrade</h2>
-<p>
-  Inside a session, the up-arrow history and <code>/resume</code> show only this project's
-  prompts and conversations.
-</p>
-<p>
-  A session no longer has a phone line unless you start it with <code>--phone</code> or set
-  <code>phone = true</code>. Two sessions that call each other both need it.
-</p>
-
-<h2>Changed</h2>
+<h2>Added</h2>
 <ul>
   <li>
-    <strong>Per-project state</strong>: a session sees only its own project's transcripts, prompt
-    history, file history and pastes, kept under <code>~/.config/claude_here/state/</code>. On a
-    project's first run its transcripts move there and its prompt history is copied, so
-    <code>--continue</code> keeps working. See <a href="../reference/paths.html">Paths</a>.
-  </li>
-  <li>
-    <strong>Phone line</strong>: opt-in with <code>--phone</code>, and calls no longer ring, so
-    Claude Code is no longer started with its development-channels flag. A call reaches the bot
-    with your next prompt, or before the bot stops. See <a href="../guide/phone.html">Phone line</a>.
+    <strong>Ringing</strong>: <code>--phone-channels</code> (or <code>phone_channels = true</code>)
+    starts Claude Code with <code>--dangerously-load-development-channels server:phone</code>, so
+    a call reaches even an idle bot at once. Claude Code warns about the flag at start. It implies
+    <code>--phone</code>. See <a href="../guide/phone.html#ringing">Ringing</a>.
   </li>
 </ul>
 
 <h2>Fixed</h2>
 <ul>
   <li>
-    Calls are no longer lost: a call stays on disk until the bot has been shown it.
+    A call is no longer lost when a hook or <code>phone_inbox</code> cannot hand it over: it moves
+    to <code>inbox/seen/</code> only once it has reached the conversation.
   </li>
 </ul>

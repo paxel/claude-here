@@ -171,6 +171,11 @@ pub struct RunFlags {
     /// Give this session a phone line to other sessions.
     #[arg(long)]
     pub phone: bool,
+    /// Ring the phone through a Claude Code channel: starts Claude Code with
+    /// --dangerously-load-development-channels server:phone, which shows Claude
+    /// Code's warning. Implies --phone.
+    #[arg(long)]
+    pub phone_channels: bool,
     /// Raw docker run argument, appended before the image. Repeatable.
     #[arg(long = "docker-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub docker_arg: Vec<String>,
@@ -241,6 +246,7 @@ impl RunFlags {
             ssh: self.ssh.then_some(true),
             gh: self.gh.then_some(true),
             phone: self.phone.then_some(true),
+            phone_channels: self.phone_channels.then_some(true),
             net_capture: if self.net_log {
                 Some(true)
             } else {
@@ -510,6 +516,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--ssh",
     "--gh",
     "--phone",
+    "--phone-channels",
     "--net-log",
     "--no-net-log",
     "--rebuild",
@@ -601,6 +608,20 @@ mod tests {
         assert_eq!(s.tool, v(&["--rust", "--git=commit", "--ssh"]));
         assert_eq!(s.claude, v(&["-p", "hello world", "--model", "opus"]));
         assert!(!s.wants_help);
+    }
+
+    #[test]
+    fn phone_channels_is_ours_and_the_channel_flag_is_claudes() {
+        let s = split_args(v(&[
+            "--phone-channels",
+            "--dangerously-load-development-channels",
+            "plugin:foo@bar",
+        ]));
+        assert_eq!(s.tool, v(&["--phone-channels"]));
+        assert_eq!(
+            s.claude,
+            v(&["--dangerously-load-development-channels", "plugin:foo@bar"])
+        );
     }
 
     #[test]

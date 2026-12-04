@@ -61,12 +61,17 @@ pub fn phone_settings(plugin: &Path) -> Value {
 /// Code with the session's environment, so it finds its number and mailbox.
 /// The plugin is shared by every session, so the server is not in its
 /// `.mcp.json`: a session without a line runs no phone server.
-pub fn phone_mcp_config(plugin: &Path) -> Value {
+/// With `ring` the server also pushes calls as channel events (`--ring`).
+pub fn phone_mcp_config(plugin: &Path, ring: bool) -> Value {
+    let mut args = vec![plugin.join("phone").join("server.py").display().to_string()];
+    if ring {
+        args.push("--ring".to_string());
+    }
     json!({
         "mcpServers": {
             "phone": {
                 "command": "python3",
-                "args": [plugin.join("phone").join("server.py").display().to_string()],
+                "args": args,
             }
         }
     })
@@ -251,7 +256,7 @@ mod tests {
             hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
             "python3 /p/phone/server.py hook stop"
         );
-        let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"));
+        let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"), false);
         assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
         assert_eq!(
             mcp["mcpServers"]["phone"]["args"][0],
