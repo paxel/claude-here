@@ -372,6 +372,8 @@ mod tests {
             net_capture: true,
             ssh: false,
             gh: false,
+            phone: String::new(),
+            secrets: crate::config::Secrets::Env,
         }
     }
 

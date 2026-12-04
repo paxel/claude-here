@@ -1,8 +1,8 @@
 # claude-here
 
 Rust CLI that runs Claude Code inside a project-scoped Docker sandbox.
-Read `README.md` for behaviour and `docs/adr/` for the reasoning behind the
-locked design decisions before proposing structural changes.
+Read the documentation site in `site/` for behaviour and `docs/adr/` for the reasoning behind
+the locked design decisions before proposing structural changes.
 
 ## Agent skills
 
@@ -36,6 +36,12 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * `src/image.rs` — image chain, hash labels, user/project layers.
 * `src/git.rs` — discovery of `.git` dirs to protect in `ro` mode.
 * `src/net/` — session files, summaries, reports.
+* `src/phone.rs` — the phone line between sessions: numbers, mailboxes, the host switchboard (`images/phone-server.py` is its MCP server).
+* `src/proxy/` — the secrets sidecar (`claude_here proxy`): SNI, HTTP header rewriting, the session CA (ADR 0012).
+* `site/` — the documentation site's pages (HTML fragments with a front-matter comment) and
+  assets; `scripts/build-site.js` builds one version, `scripts/build-site-all.js` every release
+  tag that carries a site; `tests/site/` tests both and checks the pages against the code, and
+  `tests/ui/` tests the site's browser script in Chromium.
 * `images/` — `Dockerfile.base`, `toolchains/<name>.dockerfile`, `entrypoint.sh`, `git-shim.sh`, `cloud-shim.sh`, `net-allowlist.sh`, `net-summary.sh`, `seccomp-default.json`, `skills/` (all embedded with `include_str!`).
 
 ## Rules
@@ -43,9 +49,11 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * Before every commit: the checks under Quality gates below.
 * No `unwrap`/`expect` outside tests (denied by lints).
 * Keep `assemble()` pure; anything touching the filesystem or docker goes into `HostFacts::gather`, `prepare_host_dirs` or `execute`.
+* A user-visible change updates its page under `site/` in the same commit; the README holds
+  only the overview.
 * Changing anything under `images/` changes a layer hash and triggers a rebuild for users; mention it in the changelog.
 * A new toolchain is a `images/toolchains/<name>.dockerfile` plus one `Toolchain` entry and a flag in `cli.rs`; give it a unique `order` and put implied toolchains before it.
-* The three restriction axes (`git_mode`, `cloud_mode`, `net_mode`) are published by the root phase to `/etc/claude_here/*`, never taken from the environment inside the container, and each is stated in `SessionInfo::system_prompt`.
+* The restriction axes (`git_mode`, `cloud_mode`, `net_mode`, `secrets`) are published by the root phase to `/etc/claude_here/*`, never taken from the environment inside the container, and each is stated in `SessionInfo::system_prompt`.
 * `cargo test` reads `CLAUDE_CONFIG_DIR` in one init test; run it with that variable unset.
 * Image files use BuildKit cache mounts; a file with `RUN --mount` needs `# syntax=docker/dockerfile:1.7` on line 1, and `Docker::run_build` sets `DOCKER_BUILDKIT=1`.
 * Never `chown -R` a tree after filling it: own the directory first and write as the target user, otherwise the whole tree is copied into another layer. Tests enforce both rules.
@@ -69,6 +77,23 @@ cargo clippy --locked --tests --benches --examples --all-features -- -D warnings
   -A clippy::unwrap_used -A clippy::expect_used -A clippy::panic -A clippy::indexing_slicing \
   -A clippy::string_slice -A clippy::arithmetic_side_effects -A clippy::unreachable
 cargo test --locked --all-features
+```
+
+A change under `site/`, `scripts/` or `tests/site/` needs the TypeScript gate, on the Node
+version `.nvmrc` pins:
+
+```sh
+npm ci --ignore-scripts
+npx prettier --check . && npx eslint --max-warnings 0 . && npx tsc --noEmit
+npm run test:coverage
+```
+
+A change to `site/assets/site.js` or `tests/ui/` also needs the browser tests. Playwright builds
+and serves the site itself; where the host lacks Chromium's libraries, run them in Playwright's
+image of the installed version:
+
+```sh
+npx playwright install chromium && UI_COVERAGE=1 npx playwright test
 ```
 
 A change under `images/` also needs the Docker integration tests, which CI runs after the

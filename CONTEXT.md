@@ -1,7 +1,7 @@
 # claude-here
 
 A Rust CLI that runs Claude Code inside a project-scoped Docker sandbox. The terms below are
-the ones the code, the README and the ADRs use; `README.md` says how each behaves.
+the ones the code, the documentation site and the ADRs use; `site/` says how each behaves.
 
 ## Language
 

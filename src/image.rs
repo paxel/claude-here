@@ -674,6 +674,78 @@ mod tests {
         assert!(has_instructions("# c\nRUN apt-get install -y x\n"));
     }
 
+    /// Runs the entrypoint's twg skills block against `skills` (the image
+    /// directory, or a missing path for an image without twg) and `home`.
+    fn sync_twg_skills(skills: &Path, home: &Path) -> Result<()> {
+        let start = ENTRYPOINT
+            .find("TWG_SKILLS=/usr/local/share")
+            .unwrap_or_default();
+        let end = ENTRYPOINT
+            .find("# Containers inside the sandbox")
+            .unwrap_or_default();
+        let block = ENTRYPOINT[start..end].replace(
+            "/usr/local/share/claude_here/twg-skills",
+            &skills.to_string_lossy(),
+        );
+        let script = format!(
+            "set -euo pipefail\nrun_as_user() {{ \"$@\"; }}\nHOME_DIR={}\n{block}",
+            home.display()
+        );
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn entrypoint_adds_twg_skills_with_the_layer_and_removes_them_without() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let skills = dir.path().join("twg-skills");
+        let home = dir.path().join("home");
+        fs::create_dir_all(skills.join("twg-jira/references"))?;
+        fs::write(skills.join("twg-jira/SKILL.md"), "jira")?;
+        fs::write(skills.join("twg-jira/references/q.md"), "q")?;
+        fs::create_dir_all(skills.join("twg"))?;
+        fs::write(skills.join("twg/SKILL.md"), "twg")?;
+        fs::write(skills.join(".version"), "abc\n")?;
+        fs::create_dir_all(home.join(".claude/skills/mine"))?;
+
+        sync_twg_skills(&skills, &home)?;
+        let installed = home.join(".claude/skills");
+        assert_eq!(
+            fs::read_to_string(installed.join("twg-jira/SKILL.md"))?,
+            "jira"
+        );
+        assert!(installed.join("twg-jira/references/q.md").exists());
+        assert!(installed.join("twg/SKILL.md").exists());
+
+        // An image without the layer takes exactly what a twg image put there.
+        sync_twg_skills(&dir.path().join("missing"), &home)?;
+        assert!(!installed.join("twg-jira").exists());
+        assert!(!installed.join("twg").exists());
+        assert!(installed.join("mine").exists(), "other skills stay");
+        assert!(!home.join(".claude/.claude_here_twg_skills").exists());
+        Ok(())
+    }
+
+    /// The contract between `run::proxy_session` and the root phase: the mode
+    /// is published, the proxy's own group and loopback skip the redirect,
+    /// and a proxy that does not answer stops the session.
+    #[test]
+    fn entrypoint_redirects_to_the_secrets_proxy() {
+        assert!(ENTRYPOINT.contains("/etc/claude_here/secrets_mode"));
+        assert!(ENTRYPOINT.contains("--gid-owner \"${CH_PROXY_GID}\" -j RETURN"));
+        assert!(ENTRYPOINT.contains("-d 127.0.0.0/8 -j RETURN"));
+        assert!(ENTRYPOINT.contains("-j REDIRECT --to-ports \"${CH_PROXY_PORT}\""));
+        assert!(ENTRYPOINT.contains("the secrets proxy does not answer"));
+    }
+
     /// The contract between `run::add_containers` and the root phase: the
     /// switch it sets, the socket path it announces, the kernel floor of
     /// ADR 0010.
@@ -853,6 +925,35 @@ mod tests {
             "--instance-ids",
             "list"
         ])?);
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_shim_ro_lets_twg_read_and_denies_its_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let twg = |args: &[&str]| cloud_shim_ro(dir.path(), "twg", args);
+        assert!(twg(&["jira", "workitem", "get", "KEY-1"])?);
+        assert!(twg(&[
+            "--site",
+            "x",
+            "confluence",
+            "content",
+            "get",
+            "--id",
+            "1"
+        ])?);
+        assert!(twg(&["bitbucket", "pull-requests", "diff", "--id", "7"])?);
+        assert!(twg(&["context", "jira", "workitem", "KEY-1"])?);
+        assert!(twg(&["whoami"])?);
+        assert!(twg(&["help-map"])?);
+        assert!(twg(&[])?);
+        assert!(!twg(&["jira", "workitem", "create", "--summary", "x"])?);
+        assert!(!twg(&["confluence", "content", "comments", "create"])?);
+        assert!(!twg(&["jsm", "alert", "tag", "add", "--tag", "x"])?);
+        assert!(!twg(&["login"])?);
+        assert!(!twg(&["auth", "refresh"])?);
+        assert!(!twg(&["skills", "install", "--yes"])?);
+        assert!(!twg(&["jira", "workitem"])?, "no verb is no read");
         Ok(())
     }
 

@@ -153,6 +153,7 @@ const AWS: &str = include_str!("../images/toolchains/aws.dockerfile");
 const GCLOUD: &str = include_str!("../images/toolchains/gcloud.dockerfile");
 const AZURE: &str = include_str!("../images/toolchains/azure.dockerfile");
 const DOCKER: &str = include_str!("../images/toolchains/docker.dockerfile");
+const TWG: &str = include_str!("../images/toolchains/twg.dockerfile");
 
 /// Hosts every session needs, independent of the enabled toolchains.
 pub const BASE_DOMAINS: &[&str] = &["api.anthropic.com", "statsig.anthropic.com", "claude.ai"];
@@ -564,6 +565,26 @@ pub const TOOLCHAINS: &[Toolchain] = &[
             volumes: &[("containers", ".local/share/containers/storage")],
         },
     },
+    Toolchain {
+        name: "twg",
+        aliases: &["atlassian"],
+        description: "Atlassian Teamwork Graph CLI: Jira, Confluence, Bitbucket, JSM",
+        order: 160,
+        implies: &[],
+        dockerfile: TWG,
+        files: &[],
+        caches: &[],
+        // The user's own `<site>.atlassian.net` goes in through `net_allow`.
+        domains: &[
+            "api.atlassian.com",
+            "id.atlassian.com",
+            "teamwork-graph.atlassian.com",
+            "api.bitbucket.org",
+        ],
+        lsp: &[],
+        credentials: &[("~/.config/twg", ".config/twg")],
+        run: RunNeeds::NONE,
+    },
 ];
 
 /// Look a toolchain up by its name or one of its aliases.
@@ -694,7 +715,7 @@ mod tests {
     #[test]
     fn expensive_toolchains_build_before_cheap_ones() {
         let position = |name: &str| find(name).map_or(u32::MAX, |t| t.order);
-        for cheap in ["terraform", "k8s", "aws", "docs", "docker"] {
+        for cheap in ["terraform", "k8s", "aws", "docs", "docker", "twg"] {
             for expensive in ["dart", "gcloud", "jvm", "rust"] {
                 assert!(
                     position(expensive) < position(cheap),
@@ -772,7 +793,7 @@ mod tests {
     #[test]
     fn only_cloud_toolchains_carry_credentials() {
         for t in TOOLCHAINS {
-            let expected = matches!(t.name, "k8s" | "aws" | "gcloud" | "azure");
+            let expected = matches!(t.name, "k8s" | "aws" | "gcloud" | "azure" | "twg");
             assert_eq!(
                 !t.credentials.is_empty(),
                 expected,
@@ -855,6 +876,36 @@ mod tests {
                 "\"/home/${CH_USER}/.local/share/containers/storage\"",
             ]
         );
+    }
+
+    /// The twg layer checks both downloads, keeps `twg-setup` away from the
+    /// agent, puts twg behind the cloud shim and turns telemetry off; the
+    /// allowlist carries the API and login hosts, never all of a tenant domain.
+    #[test]
+    fn twg_layer_is_pinned_shimmed_and_quiet() {
+        let t = find("twg").map_or("", |t| t.dockerfile);
+        assert_eq!(t.matches("sha256sum -c -").count(), 2);
+        assert!(t.contains("twg-linux-${a}-v${TWG_VERSION}"));
+        assert!(t.contains("/usr/local/share/claude_here/twg-skills/twg-setup"));
+        assert!(t.contains("shims/twg"));
+        assert!(t.contains("ENV DO_NOT_TRACK=1"));
+        assert!(t.contains("\"/home/${CH_USER}/.config/twg\""));
+        assert_eq!(canonical("atlassian"), Some("twg"));
+        let chain = resolve(&["twg".to_string()]).unwrap_or_default();
+        let d = domains(&chain);
+        for host in [
+            "api.atlassian.com",
+            "id.atlassian.com",
+            "teamwork-graph.atlassian.com",
+            "api.bitbucket.org",
+        ] {
+            assert!(d.contains(&host.to_string()), "{host}");
+        }
+        assert!(
+            !d.iter()
+                .any(|h| h == "atlassian.net" || h == "atlassian.com")
+        );
+        assert_eq!(credentials(&chain), vec![("~/.config/twg", ".config/twg")]);
     }
 
     #[test]

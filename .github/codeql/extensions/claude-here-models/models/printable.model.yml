@@ -8,7 +8,7 @@
 # - session::printable_session_id: a session id is a UTC timestamp and 4 hex
 #   digits.
 # - run::session_tmp_dir: the host directory of a session's /tmp, built from
-#   the numeric uid and the session id.
+#   the cache home and the session id.
 #
 # src/session.rs tests that every function named here still exists.
 extensions:

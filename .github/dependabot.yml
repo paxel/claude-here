@@ -12,6 +12,16 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+  # The documentation site's lint and type-check tooling (package.json).
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
+    groups:
+      npm:
+        patterns: ["*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

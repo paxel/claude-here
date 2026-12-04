@@ -32,6 +32,22 @@ const SKILLS: &[(&str, &str)] = &[
     ("net-triage", include_str!("../images/skills/net-triage.md")),
 ];
 
+/// The phone line's MCP server (here-1041), run by the container's python3.
+pub(crate) const PHONE_SERVER: &str = include_str!("../images/phone-server.py");
+
+/// `.mcp.json` of the plugin: the phone server, started by Claude Code with
+/// the session's environment, so it finds its number and mailbox.
+fn mcp_json() -> Value {
+    json!({
+        "mcpServers": {
+            "phone": {
+                "command": "python3",
+                "args": ["${CLAUDE_PLUGIN_ROOT}/phone/server.py"],
+            }
+        }
+    })
+}
+
 /// `lspServers` for the enabled toolchains, in the shape the marketplace
 /// manifest uses.
 fn lsp_servers(chain: &[&Toolchain]) -> Map<String, Value> {
@@ -109,6 +125,14 @@ fn files(chain: &[&Toolchain]) -> Result<Vec<(PathBuf, String)>> {
             serde_json::to_string_pretty(&plugin_json()).context("serializing plugin.json")?,
         ),
     ];
+    out.push((
+        PathBuf::from(".mcp.json"),
+        serde_json::to_string_pretty(&mcp_json()).context("serializing .mcp.json")?,
+    ));
+    out.push((
+        PathBuf::from("phone").join("server.py"),
+        PHONE_SERVER.to_string(),
+    ));
     for (name, body) in SKILLS {
         out.push((
             PathBuf::from("skills").join(name).join("SKILL.md"),
@@ -184,6 +208,23 @@ mod tests {
             &toolchain::resolve(&["go".into()]).unwrap_or_default(),
         )?;
         assert_ne!(a, c);
+        Ok(())
+    }
+
+    #[test]
+    fn the_plugin_carries_the_phone_server() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        generate(dir.path(), &[])?;
+        let mcp: Value = serde_json::from_str(&fs::read_to_string(dir.path().join(".mcp.json"))?)?;
+        assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
+        assert_eq!(
+            mcp["mcpServers"]["phone"]["args"][0],
+            "${CLAUDE_PLUGIN_ROOT}/phone/server.py"
+        );
+        assert!(
+            fs::read_to_string(dir.path().join("phone/server.py"))?
+                .contains("notifications/claude/channel")
+        );
         Ok(())
     }
 

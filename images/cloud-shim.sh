@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude_here cloud shim. Installed as symlinks in
 # /usr/local/lib/claude_here/shims, which is first on PATH, for kubectl, helm,
-# terraform, aws, gcloud and az.
+# terraform, aws, gcloud and az, and by the twg layer for twg.
 #
 # none : the tool runs, but no credentials are mounted, so there is nothing
 #        live to reach. Passthrough.
@@ -148,6 +148,41 @@ case "${name}" in
       exec "${REAL}" "$@"
     fi
     deny "Allowed: commands ending in ls/list/describe/get/show." ;;
+  twg)
+    # twg nests nouns before the verb (`twg jira workitem get`). A command
+    # runs when one of its words is a read verb and none is a write verb;
+    # anything unknown is denied. Whole groups and single commands that only
+    # read are accepted by their first word.
+    case "${verb}" in
+      ""|access|capabilities|collaborators|commits|deployments|doctor|env|focus-areas-tree|help-map|notifications|org-tree|pr-tree|recently-viewed|resolve|user-search|whoami|work-tree|workitem-tree|--help|-h|--version|version)
+        exec "${REAL}" "$@" ;;
+      context|csm|docs|help|integrations|meetings|people|pull-requests|responsibility|search-code|spaces|subgraph|talent|user|videos|work|completion)
+        exec "${REAL}" "$@" ;;
+    esac
+    twg_write="create update delete edit set add remove archive unarchive restore share unshare prepare publish move link unlink join accept invite upload transition trash untrash purge copy convert watch unwatch star unstar reopen complete approve cancel clear request request-changes reject reply fill submit attach assign acknowledge unacknowledge snooze escalate close tag rename recover decline merge unapprove rerun-failed run trigger start sort migrate reset rotate-key login logout refresh switch grant revoke suspend cancel-delete default enable disable install uninstall quarantine consent setup upgrade update-check mark-complete clone bulk-edit bulk-transition create-bulk export add-favourite remove-favourite reset-columns change-owner add-label remove-label add-member remove-member delete-draft disable-public-link enable-public-link set-owner remove-request-changes submit-feedback auth"
+    twg_read="get query list search describe count stats status history diff diffstat diff-line tail grep inbox url scan overview dir file me lineage validate open analytics export-status resolve-status get-public-link list-available-statuses resolve-access-link transcript latest-failure for-commit mergeability merge-status patch conflicts commits activity enabled pending snapshot thumbnail download changed deleted create-metadata update-metadata issue-types list-files manager-chain peers direct-reports manager infer sql connections schema mode available comments bulk-lookup bulk-get list-apps tree discover-skills role-assignments last-active metrics workitems capabilities"
+    read=0
+    skip=0
+    for a in "$@"; do
+      if [ "${skip}" = 1 ]; then
+        skip=0
+        continue
+      fi
+      case "${a}" in
+        -*=*) continue ;;
+        -*) skip=1; continue ;;
+      esac
+      if in_list "${a}" "${twg_write}"; then
+        deny "Only read commands of twg are allowed."
+      fi
+      if in_list "${a}" "${twg_read}"; then
+        read=1
+      fi
+    done
+    if [ "${read}" = 1 ]; then
+      exec "${REAL}" "$@"
+    fi
+    deny "Only read commands of twg are allowed; see \`twg help-map\` (\`*\` marks writes)." ;;
   *)
     exec "${REAL}" "$@" ;;
 esac

@@ -3,7 +3,9 @@
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{CloudMode, ConfigFile, GitMode, MountMode, MountSpec, NetMode, TlsFile};
+use crate::config::{
+    CloudMode, ConfigFile, GitMode, MountMode, MountSpec, NetMode, Runtime, Secrets, TlsFile,
+};
 
 /// Subcommand names recognized when given as the first argument.
 pub const SUBCOMMANDS: &[&str] = &[
@@ -15,6 +17,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "toolchains",
     "completions",
     "uninstall",
+    "proxy",
 ];
 
 /// Toolchain switches, shared by a run and `update`.
@@ -76,6 +79,9 @@ pub struct ToolchainFlags {
     /// Rootless podman with the docker CLI and API socket: nested containers, testcontainers (alias: --podman).
     #[arg(long, visible_alias = "podman", help_heading = "Toolchains")]
     pub docker: bool,
+    /// Atlassian Teamwork Graph CLI: Jira, Confluence, Bitbucket, JSM (alias: --atlassian).
+    #[arg(long, visible_alias = "atlassian", help_heading = "Toolchains")]
+    pub twg: bool,
 }
 
 impl ToolchainFlags {
@@ -99,6 +105,7 @@ impl ToolchainFlags {
             (self.gcloud, "gcloud"),
             (self.azure, "azure"),
             (self.docker, "docker"),
+            (self.twg, "twg"),
         ] {
             if on {
                 v.push(name.to_string());
@@ -146,6 +153,12 @@ pub struct RunFlags {
     /// Extra host allowed in net mode allowlist. Repeatable.
     #[arg(long = "net-allow", value_name = "HOST")]
     pub net_allow: Vec<String>,
+    /// Container runtime: runc (default) or kata (microVM, native Linux only).
+    #[arg(long, value_name = "RUNTIME")]
+    pub runtime: Option<Runtime>,
+    /// Bearer tokens: env (default) or proxy (in a sidecar, placeholders in the container).
+    #[arg(long, value_name = "MODE")]
+    pub secrets: Option<Secrets>,
     /// MCP server from the host configuration to grant here. Repeatable.
     #[arg(long, value_name = "NAME")]
     pub mcp: Vec<String>,
@@ -218,6 +231,8 @@ impl RunFlags {
             git_mode: self.git,
             cloud_mode: self.cloud,
             net_mode: self.net,
+            runtime: self.runtime,
+            secrets: self.secrets,
             net_allow: self.net_allow.clone(),
             mcp: self.mcp.clone(),
             ssh: self.ssh.then_some(true),
@@ -310,6 +325,16 @@ pub enum Command {
         /// Every project's volumes, not only this project's.
         #[arg(long)]
         all: bool,
+    },
+    /// Run the secrets sidecar (started by claude_here inside its own container).
+    #[command(hide = true)]
+    Proxy {
+        /// The proxy configuration written by the host.
+        #[arg(long)]
+        config: std::path::PathBuf,
+        /// Loopback port to listen on.
+        #[arg(long, default_value_t = crate::proxy::PORT)]
+        port: u16,
     },
     /// Print shell completions.
     Completions {
@@ -443,6 +468,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--cloud",
     "--net",
     "--net-allow",
+    "--runtime",
+    "--secrets",
     "--mcp",
     "--docker-arg",
     "--ca",
@@ -474,6 +501,8 @@ const BOOL_FLAGS: &[&str] = &[
     "--az",
     "--docker",
     "--podman",
+    "--twg",
+    "--atlassian",
     "--ssh",
     "--gh",
     "--net-log",
