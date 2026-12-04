@@ -829,6 +829,7 @@ fn rings(req: &RunRequest, tty: bool) -> bool {
 /// session with a phone line gets the phone server from the bundled plugin's
 /// directory under the container home `chome` through `--mcp-config`, and the
 /// hooks that deliver its calls through `--settings`; without one neither runs.
+/// An interactive session's hooks also wake the bot when it sits idle.
 /// A ringing line adds the phone to the user's own channel flag, or passes
 /// one before `--append-system-prompt`, which ends its list of channels.
 fn claude_command(
@@ -859,7 +860,7 @@ fn claude_command(
             "--mcp-config".to_string(),
             crate::plugin::phone_mcp_config(&plugin, ring).to_string(),
             "--settings".to_string(),
-            crate::plugin::phone_settings(&plugin).to_string(),
+            crate::plugin::phone_settings(&plugin, tty).to_string(),
         ]);
     }
     command.extend(args);
@@ -2049,6 +2050,11 @@ mod tests {
         assert_eq!(
             settings["hooks"]["Stop"][0]["hooks"][0]["command"],
             "python3 /home/ni/.claude_here/plugin/phone/server.py hook stop"
+        );
+        assert_eq!(
+            settings["hooks"]["Stop"][0]["hooks"][1]["command"],
+            "python3 /home/ni/.claude_here/plugin/phone/server.py hook wait",
+            "an interactive session's bot is woken by a call"
         );
 
         let none = RunRequest {

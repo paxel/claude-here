@@ -191,6 +191,61 @@ class PhoneServerTest(unittest.TestCase):
             self.server.hook("stop")
         self.assertEqual(json.loads(out.getvalue())["decision"], "block")
 
+    def wait(self, sleep=None):
+        err = io.StringIO()
+        with (
+            mock.patch.object(sys, "stdin", io.StringIO("{}")),
+            mock.patch.object(sys, "stderr", err),
+            mock.patch.object(self.server.time, "sleep", side_effect=sleep),
+        ):
+            code = self.server.hook("wait")
+        return code, err.getvalue()
+
+    def test_the_waiter_wakes_the_bot_with_a_call(self):
+        self.ring("a.json", {"from": CALLER, "message": "which port?"})
+        code, err = self.wait()
+        self.assertEqual(code, 2)
+        self.assertIn("Call from " + CALLER + ":\nwhich port?", err)
+        self.assertIn(self.server.CALL_RULES, err)
+        self.assertTrue((self.inbox / "seen" / "a.json").exists())
+
+    def test_the_waiter_waits_until_a_call_comes(self):
+        rounds = []
+
+        def sleep(_):
+            rounds.append(1)
+            if len(rounds) == 2:
+                self.ring("a.json", {"from": CALLER, "message": "late"})
+
+        code, err = self.wait(sleep)
+        self.assertEqual((code, len(rounds)), (2, 2))
+        self.assertIn("late", err)
+
+    def test_a_replaced_waiter_stops_without_waking(self):
+        def sleep(_):
+            (self.inbox / ".waiter").write_text("newer", encoding="utf-8")
+            self.ring("a.json", {"from": CALLER, "message": "for the newer one"})
+
+        code, err = self.wait(sleep)
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue((self.inbox / "a.json").exists())
+
+    def test_a_waiter_without_an_inbox_stops(self):
+        self.server.INBOX = str(self.inbox / "gone")
+        self.assertEqual(self.wait(), (0, ""))
+
+    def test_a_waiter_whose_output_fails_keeps_the_call(self):
+        self.ring("a.json", {"from": CALLER, "message": "x"})
+        stderr = mock.Mock()
+        stderr.flush.side_effect = BrokenPipeError("closed")
+        with mock.patch.object(sys, "stdin", io.StringIO("{}")), mock.patch.object(sys, "stderr", stderr):
+            self.assertEqual(self.server.hook("wait"), 0)
+        self.assertTrue((self.inbox / "a.json").exists())
+
+    def test_a_waiter_without_a_line_stops(self):
+        self.server.NUMBER = ""
+        self.assertEqual(self.wait(), (0, ""))
+
     def test_initialize_ping_and_the_tool_list(self):
         init, ping, tools = self.rpc(
             {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
@@ -256,6 +311,10 @@ class PhoneServerTest(unittest.TestCase):
         hooked = self.run_script(["hook", "stop"], "{}")
         self.assertEqual(json.loads(hooked)["decision"], "block")
         self.assertEqual(self.run_script(["hook"], "{}"), "")
+        self.ring("b.json", {"from": CALLER, "message": "wake up"})
+        with mock.patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as woke:
+            self.run_script(["hook", "wait"], "{}")
+        self.assertEqual(woke.exception.code, 2)
 
 
     def test_without_ringing_there_is_no_channel(self):

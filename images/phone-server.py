@@ -13,7 +13,9 @@ sits idle; Claude Code loads it as a channel only with
 
 `server.py hook prompt` and `server.py hook stop` are Claude Code hooks
 (UserPromptSubmit and Stop): they put the waiting calls into the conversation
-the same way, so the bot sees them without polling. The host side, the
+the same way, so the bot sees them without polling. `server.py hook wait` is a
+Stop hook that Claude Code runs in the background (asyncRewake): it waits for
+a call and wakes the idle bot with it, without channels. The host side, the
 switchboard in claude_here, moves calls between mailboxes; this server only
 sees its own inbox and outbox.
 """
@@ -32,6 +34,7 @@ MAX_MESSAGE = 60 * 1024
 # Set by --ring: push calls as channel events.
 RING = False
 RING_EVERY = 0.5
+WAIT_EVERY = 1.0
 
 INSTRUCTIONS = (
     "This is the claude_here phone line. phone_inbox lists the calls received since "
@@ -186,16 +189,48 @@ def calls_text(calls):
     return "\n\n".join(lines)
 
 
+def wait():
+    """Wait for a call and hand it over on stderr; return the exit code that
+    makes Claude Code wake the bot with it (2), or 0 when this waiter is no
+    longer needed. Only the newest waiter of a session runs: each one marks the
+    inbox with its own token, and an older one stops once it is replaced."""
+    mark = os.path.join(INBOX, ".waiter")
+    token = uuid.uuid4().hex
+    try:
+        with open(mark + ".tmp", "w", encoding="utf-8") as f:
+            f.write(token)
+        os.replace(mark + ".tmp", mark)
+    except OSError:
+        return 0
+
+    def write(calls):
+        sys.stderr.write(calls_text(calls) + "\n")
+        sys.stderr.flush()
+
+    while True:
+        try:
+            with open(mark, encoding="utf-8") as f:
+                if f.read() != token:
+                    return 0
+            if hand_over(write):
+                return 2
+        except OSError:
+            return 0
+        time.sleep(WAIT_EVERY)
+
+
 def hook(event):
     """Print what a Claude Code hook needs to put the waiting calls into the
     conversation; print nothing when there are none. A call moves to
-    inbox/seen/ only after the output is written."""
+    inbox/seen/ only after the output is written. Returns the exit code."""
     try:
         sys.stdin.read()
     except OSError:
         pass
     if not NUMBER:
-        return
+        return 0
+    if event == "wait":
+        return wait()
 
     def write(calls):
         text = calls_text(calls)
@@ -208,6 +243,7 @@ def hook(event):
         sys.stdout.flush()
 
     hand_over(write)
+    return 0
 
 
 def ring(calls):
@@ -309,7 +345,9 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["hook"]:
-        hook(sys.argv[2] if len(sys.argv) > 2 else "")
+        code = hook(sys.argv[2] if len(sys.argv) > 2 else "")
+        if code:
+            sys.exit(code)
     else:
         RING = "--ring" in sys.argv[1:]
         main()
