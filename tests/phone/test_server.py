@@ -69,19 +69,42 @@ class PhoneServerTest(unittest.TestCase):
         self.assertFalse(self.server.is_number("987-223323"))
         self.assertFalse(self.server.is_number("987-22332x-2323"))
 
+    def shown(self):
+        got = []
+        self.server.hand_over(got.extend)
+        return got
+
     def test_a_call_is_shown_once_and_then_moved_to_seen(self):
         self.ring("a.json", {"from": CALLER, "message": "which port?"})
-        self.assertEqual(
-            self.server.take_incoming(), [{"from": CALLER, "message": "which port?"}]
-        )
+        self.assertEqual(self.shown(), [{"from": CALLER, "message": "which port?"}])
         self.assertTrue((self.inbox / "seen" / "a.json").exists())
-        self.assertEqual(self.server.take_incoming(), [])
+        self.assertEqual(self.shown(), [])
+
+    def test_a_call_whose_hand_over_fails_stays_waiting(self):
+        self.ring("a.json", {"from": CALLER, "message": "which port?"})
+
+        def broken(calls):
+            raise BrokenPipeError("nobody reads")
+
+        with self.assertRaises(BrokenPipeError):
+            self.server.hand_over(broken)
+        self.assertTrue((self.inbox / "a.json").exists())
+        self.assertFalse((self.inbox / "seen" / "a.json").exists())
+        self.assertEqual(self.shown(), [{"from": CALLER, "message": "which port?"}])
+
+    def test_a_claimed_call_is_not_shown_twice(self):
+        self.ring("a.json", {"from": CALLER, "message": "once"})
+        calls, claims = self.server.claim()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.shown(), [], "another reader does not see a claimed call")
+        self.server.settle(claims, True)
+        self.assertTrue((self.inbox / "seen" / "a.json").exists())
 
     def test_unreadable_and_forged_calls_are_not_shown(self):
         broken = self.ring("broken.json", "{not json")
         self.ring("forged.json", {"from": "nobody", "message": "x"})
         self.ring(".partial.json", {"from": CALLER, "message": "half"})
-        self.assertEqual(self.server.take_incoming(), [])
+        self.assertEqual(self.shown(), [])
         self.assertTrue(broken.exists(), "a call that cannot be read stays waiting")
         self.assertTrue((self.inbox / "seen" / "forged.json").exists())
         self.assertTrue((self.inbox / ".partial.json").exists())
@@ -89,7 +112,7 @@ class PhoneServerTest(unittest.TestCase):
     def test_an_inbox_that_cannot_be_read_has_no_calls(self):
         self.server.INBOX = str(self.inbox / "missing" / "deeper")
         with mock.patch.object(os, "listdir", side_effect=OSError("gone")):
-            self.assertEqual(self.server.take_incoming(), [])
+            self.assertEqual(self.shown(), [])
 
     def test_a_call_is_refused_before_it_reaches_the_outbox(self):
         self.assertEqual(self.server.call("nobody", "hi"), "refused: not a phone number")
@@ -144,6 +167,15 @@ class PhoneServerTest(unittest.TestCase):
         self.server.NUMBER = ""
         self.ring("a.json", {"from": CALLER, "message": "x"})
         self.assertEqual(self.hook("prompt"), "")
+        self.assertTrue((self.inbox / "a.json").exists())
+
+    def test_a_hook_whose_output_fails_keeps_the_call(self):
+        self.ring("a.json", {"from": CALLER, "message": "x"})
+        stdout = mock.Mock()
+        stdout.flush.side_effect = BrokenPipeError("closed")
+        with mock.patch.object(sys, "stdin", io.StringIO("{}")), mock.patch.object(sys, "stdout", stdout):
+            with self.assertRaises(BrokenPipeError):
+                self.server.hook("prompt")
         self.assertTrue((self.inbox / "a.json").exists())
 
     def test_a_hook_whose_stdin_fails_still_runs(self):

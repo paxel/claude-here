@@ -3,7 +3,8 @@
 
 Tools: phone_number, phone_call, phone_inbox. Incoming calls stay in the inbox
 on disk until they are shown; phone_inbox shows each call once and then moves
-it to inbox/seen/. Nothing is held in memory, so a restart loses no call.
+it to inbox/seen/, only after the answer is written. Nothing is held in
+memory, so a restart loses no call.
 
 `server.py hook prompt` and `server.py hook stop` are Claude Code hooks
 (UserPromptSubmit and Stop): they put the waiting calls into the conversation
@@ -73,11 +74,13 @@ def is_number(s):
     return [len(p) for p in parts] == [3, 6, 4] and all(p.isdigit() for p in parts)
 
 
-def take_incoming():
-    """The waiting calls, oldest first, each moved to inbox/seen/ once read.
+def claim():
+    """Claim the waiting calls, oldest first: each is renamed to a hidden
+    `.<name>.taking` in the inbox, so no other reader shows it as well.
+    Returns the calls and the claims, for `settle`.
 
-    A call that cannot be moved is left waiting and not returned, so it is
-    shown later rather than twice or never."""
+    A call that cannot be read stays waiting; one without a valid caller is
+    moved to inbox/seen/ at once and never shown."""
     seen = os.path.join(INBOX, "seen")
     try:
         os.makedirs(seen, exist_ok=True)
@@ -86,19 +89,50 @@ def take_incoming():
             key=lambda n: os.stat(os.path.join(INBOX, n)).st_mtime,
         )
     except OSError:
-        return []
-    calls = []
+        return [], []
+    calls, claims = [], []
     for name in names:
         path = os.path.join(INBOX, name)
+        taking = os.path.join(INBOX, "." + name + ".taking")
         try:
             with open(path, encoding="utf-8") as f:
                 call = json.load(f)
-            os.rename(path, os.path.join(seen, name))
+            os.rename(path, taking)
         except (OSError, ValueError):
             continue
         if isinstance(call, dict) and is_number(str(call.get("from", ""))):
             calls.append({"from": call["from"], "message": str(call.get("message", ""))})
-    return calls
+            claims.append(name)
+        else:
+            settle([name], True)
+    return calls, claims
+
+
+def settle(claims, shown):
+    """Move claimed calls to inbox/seen/ once they are in the conversation, or
+    back to waiting when handing them over failed."""
+    for name in claims:
+        taking = os.path.join(INBOX, "." + name + ".taking")
+        target = os.path.join(INBOX, "seen", name) if shown else os.path.join(INBOX, name)
+        try:
+            os.rename(taking, target)
+        except OSError:
+            pass
+
+
+def hand_over(write):
+    """Hand the waiting calls to `write`; they count as shown only when it
+    returns. Returns whether there were calls."""
+    calls, claims = claim()
+    if not calls:
+        return False
+    try:
+        write(calls)
+    except BaseException:
+        settle(claims, False)
+        raise
+    settle(claims, True)
+    return True
 
 
 def call(number, message):
@@ -141,23 +175,26 @@ def calls_text(calls):
 
 def hook(event):
     """Print what a Claude Code hook needs to put the waiting calls into the
-    conversation; print nothing when there are none."""
+    conversation; print nothing when there are none. A call moves to
+    inbox/seen/ only after the output is written."""
     try:
         sys.stdin.read()
     except OSError:
         pass
     if not NUMBER:
         return
-    calls = take_incoming()
-    if not calls:
-        return
-    text = calls_text(calls)
-    if event == "prompt":
-        out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
-    else:
-        # Stop: keep the turn going so the bot answers the calls first.
-        out = {"decision": "block", "reason": text}
-    sys.stdout.write(json.dumps(out) + "\n")
+
+    def write(calls):
+        text = calls_text(calls)
+        if event == "prompt":
+            out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
+        else:
+            # Stop: keep the turn going so the bot answers the calls first.
+            out = {"decision": "block", "reason": text}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+    hand_over(write)
 
 
 def tool_result(text, error=False):
@@ -199,8 +236,13 @@ def handle(msg):
             text = call(str(args.get("number", "")), str(args.get("message", "")))
             result = tool_result(text, text != "delivered")
         elif name == "phone_inbox":
-            shown = take_incoming()
-            result = tool_result(json.dumps(shown) if shown else "no new calls")
+
+            def answer(calls):
+                send({"jsonrpc": "2.0", "id": mid, "result": tool_result(json.dumps(calls))})
+
+            if not hand_over(answer):
+                send({"jsonrpc": "2.0", "id": mid, "result": tool_result("no new calls")})
+            return
         else:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown tool"}})
             return
