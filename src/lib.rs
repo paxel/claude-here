@@ -15,6 +15,7 @@ pub mod proxy;
 pub mod run;
 pub mod seccomp;
 pub mod session;
+pub mod state;
 pub mod toolchain;
 pub mod update;
 

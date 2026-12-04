@@ -36,6 +36,7 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * `src/image.rs` — image chain, hash labels, user/project layers.
 * `src/git.rs` — discovery of `.git` dirs to protect in `ro` mode.
 * `src/net/` — session files, summaries, reports.
+* `src/state.rs` — each project's own part of the container's `~/.claude` (transcripts, prompt history), mounted over the shared home.
 * `src/phone.rs` — the phone line between sessions: numbers, mailboxes, the host switchboard (`images/phone-server.py` is its MCP server).
 * `src/proxy/` — the secrets sidecar (`claude_here proxy`): SNI, HTTP header rewriting, the session CA (ADR 0012).
 * `site/` — the documentation site's pages (HTML fragments with a front-matter comment) and

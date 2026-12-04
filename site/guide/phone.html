@@ -62,6 +62,7 @@ claude_here config set phone true          # this project</code></pre>
   </li>
 </ul>
 <p>
-  One gap: every session's <code>~/.claude</code> is the same host directory, transcripts
-  included, so a number said in one session can be read from another.
+  A session sees only its own project's transcripts and prompt history, so a number said in one
+  project's session cannot be read from another project's. Two sessions in the same project share
+  them.
 </p>

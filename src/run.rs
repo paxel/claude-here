@@ -142,8 +142,8 @@ impl HostFacts {
             .map(PathBuf::from)
             .filter(|p| p.exists());
         let empty_file = paths.config_dir.join("empty");
-        let conversation = has_conversation(
-            &paths.container_home(),
+        let conversation = crate::state::has_project_conversation(
+            paths,
             &PathRewriter::new(&paths.home, &cfg.user).rewrite(&cwd),
         );
         Ok(Self {
@@ -612,6 +612,7 @@ pub fn assemble(
     warnings.extend(git.notes.iter().cloned());
 
     mounts.push(Mount::rw(paths.container_home(), chome.join(".claude")));
+    mounts.extend(crate::state::mounts(paths, &cwd_c, &chome.join(".claude")));
     if let Some(gc) = &facts.gitconfig {
         mounts.push(Mount::ro(gc, chome.join(".gitconfig")));
     }
@@ -1489,6 +1490,10 @@ pub fn execute(
     // Before prepare_host_dirs, which would create a missing mount source
     // with the default mode.
     prepare_session_tmp(paths, facts.uid, &req.session_id)?;
+    crate::state::prepare(
+        paths,
+        &PathRewriter::new(&paths.home, &cfg.user).rewrite(&facts.cwd),
+    )?;
     let phone_root = paths.phone_root();
     if !req.phone.is_empty() {
         crate::phone::open_line(&phone_root, &req.phone)?;
