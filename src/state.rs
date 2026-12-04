@@ -69,6 +69,7 @@ pub fn prepare(paths: &HostPaths, cwd: &Path) -> Result<()> {
             .with_context(|| format!("creating {}", state.join(name).display()))?;
     }
     let home = paths.container_home();
+    fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     if first {
         let key = claude_project_dir_name(cwd);
         let old = home.join("projects").join(&key);
