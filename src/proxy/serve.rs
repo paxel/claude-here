@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
@@ -111,13 +111,20 @@ pub async fn serve(cfg: ProxyConfig, port: u16) -> Result<()> {
 }
 
 /// Where a redirected connection was going (`SO_ORIGINAL_DST`).
+#[cfg(target_os = "linux")]
 fn original_dst(sock: &TcpStream) -> Result<SocketAddr> {
     let addr = nix::sys::socket::getsockopt(sock, nix::sys::socket::sockopt::OriginalDst)
         .context("reading the original destination")?;
-    Ok(SocketAddr::V4(SocketAddrV4::new(
+    Ok(SocketAddr::V4(std::net::SocketAddrV4::new(
         Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr)),
         u16::from_be(addr.sin_port),
     )))
+}
+
+/// The proxy runs in the Linux container only; elsewhere no connection is redirected to it.
+#[cfg(not(target_os = "linux"))]
+fn original_dst(_sock: &TcpStream) -> Result<SocketAddr> {
+    bail!("the secrets proxy runs on Linux only")
 }
 
 /// Read the client's first bytes until the server name is known.
