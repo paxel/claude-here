@@ -73,6 +73,12 @@ impl HostPaths {
         self.config_dir.join("home")
     }
 
+    /// One project's own part of `~/.claude` (transcripts, prompt history and
+    /// the like), keyed like Claude Code's project directories.
+    pub fn project_state(&self, key: &str) -> PathBuf {
+        self.config_dir.join("state").join(key)
+    }
+
     /// File holding `CLAUDE_CODE_OAUTH_TOKEN=...` in docker `--env-file` format.
     pub fn token_file(&self) -> PathBuf {
         self.config_dir.join("token")

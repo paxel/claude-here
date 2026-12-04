@@ -28,7 +28,8 @@
   <tbody>
     <tr><td><code>~/.config/claude_here/config.toml</code></td><td>The global configuration.</td></tr>
     <tr><td><code>~/.config/claude_here/Dockerfile</code></td><td>The user layer.</td></tr>
-    <tr><td><code>~/.config/claude_here/home/</code></td><td>The container home: sessions, memory, plugins.</td></tr>
+    <tr><td><code>~/.config/claude_here/home/</code></td><td>The container home: settings, memory, skills, plugins; shared by every project.</td></tr>
+    <tr><td><code>~/.config/claude_here/state/&lt;project&gt;/</code></td><td>One project's part of <code>~/.claude</code>, mode <code>0700</code>: transcripts (<code>projects/</code>), prompt history (<code>history.jsonl</code>), <code>file-history/</code>, <code>paste-cache/</code>, <code>shell-snapshots/</code>, <code>session-env/</code>. Mounted over the shared paths, so a session sees only its own project's.</td></tr>
     <tr><td><code>~/.config/claude_here/logs/net/</code></td><td>Network recordings and their summaries.</td></tr>
     <tr><td><code>~/.config/claude_here/cache/</code></td><td>Private caches with <code>caches.isolated = true</code>.</td></tr>
     <tr><td><code>~/.config/claude_here/update-check.json</code>, <code>claude-version.json</code></td><td>The cached answers of the update checks.</td></tr>

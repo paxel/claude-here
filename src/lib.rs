@@ -15,6 +15,7 @@ pub mod proxy;
 pub mod run;
 pub mod seccomp;
 pub mod session;
+pub mod state;
 pub mod toolchain;
 pub mod update;
 
@@ -132,7 +133,11 @@ fn dry_run(
         session_id: session::new_session_id(),
         toolchains: chain,
         mcp: cfg.mcp.clone(),
-        phone: phone::new_number()?,
+        phone: if cfg.phone {
+            phone::new_number()?
+        } else {
+            String::new()
+        },
         proxy: None,
     };
     if cfg.secrets == config::Secrets::Proxy {

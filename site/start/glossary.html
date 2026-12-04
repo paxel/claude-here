@@ -27,7 +27,8 @@
   <dt id="container-home">Container home</dt>
   <dd>
     <code>~/.config/claude_here/home/</code> on the host, mounted as the container user's home:
-    Claude's sessions, memory and plugins. Shared by every sandboxed project.
+    Claude's settings, memory, skills and plugins, shared by every sandboxed project. Each project's
+    transcripts and prompt history are its own, under <code>~/.config/claude_here/state/</code>.
   </dd>
 </dl>
 
@@ -111,8 +112,8 @@
 <dl class="glossary">
   <dt id="phone-number">Phone number</dt>
   <dd>
-    A random number like <code>987-223323-2323</code> that a session gets when it starts. Another
-    session can call it. <a href="../guide/phone.html">Phone line</a>.
+    A random number like <code>987-223323-2323</code> that a session started with
+    <code>--phone</code> gets. Another session can call it. <a href="../guide/phone.html">Phone line</a>.
   </dd>
 
   <dt id="sidecar">Sidecar</dt>

@@ -1,8 +1,15 @@
-<!-- page: title="Phone line" track="guide" order=9 summary="Every session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls ring, how mailboxes work, and what keeps a bot from calling around." -->
+<!-- page: title="Phone line" track="guide" order=9 summary="With --phone a session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls arrive, how mailboxes work, and what keeps a bot from calling around." -->
 <p class="lede">
-  Two sessions working on the same thing can call each other. Every session gets a new random
+  Two sessions working on the same thing can call each other. A session started with
+  <code>--phone</code> gets a new random
   <a href="../start/glossary.html#phone-number">phone number</a>; you give one bot the other's
   number, and it calls.
+</p>
+
+<pre><code>claude_here --phone                        # this run
+claude_here config set phone true          # this project</code></pre>
+<p>
+  Without it the session has no number, no mailbox and no phone server.
 </p>
 
 <h2>Making a call</h2>
@@ -14,27 +21,32 @@
 </p>
 
 <h2>How a call arrives</h2>
+<p>
+  A call does not ring. It reaches the bot in one of three ways:
+</p>
 <ul>
+  <li>with the next prompt you send, added to it;</li>
   <li>
-    In an interactive session a call rings: it arrives in the running conversation, even while the
-    bot waits for you.
+    when the bot finishes a piece of work: before it stops, it gets the waiting calls and answers
+    them;
   </li>
-  <li>
-    Without a terminal (<code>-p</code>), or where channels are not allowed, the bot finds calls
-    with its <code>phone_inbox</code> tool.
-  </li>
+  <li>when the bot asks for them with its <code>phone_inbox</code> tool.</li>
 </ul>
 <p>
-  Ringing uses Claude Code's channels, a research preview. claude_here starts interactive sessions
-  with <code>--dangerously-load-development-channels plugin:claude-here@claude_here</code>, so
-  Claude Code shows its warning about development channels at the start.
+  A bot that sits idle at the prompt sees a call only once you type. claude_here passes the two
+  hooks (<code>UserPromptSubmit</code> and <code>Stop</code>) and the phone server to Claude Code
+  for this session only, with <code>--settings</code> and <code>--mcp-config</code>.
+</p>
+<p>
+  A call stays in the inbox on disk until it has been shown, then moves to
+  <code>inbox/seen/</code>. A restarted phone server or a <code>-p</code> run loses no call.
 </p>
 
 <h2>How it works</h2>
 <p>
   Each session has only its own mailbox,
   <code>~/.cache/claude_here/phone/&lt;number&gt;/{inbox,outbox}</code>, mounted into its
-  container. The bundled plugin's <code>phone</code> MCP server writes a call into the outbox, and
+  container. The <code>phone</code> MCP server, configured for this session only, writes a call into the outbox, and
   the calling session's <code>claude_here</code> process moves it into the other number's inbox,
   stamped with the caller's number. A call to a number without a running session is answered with
   "not in service" at once. A mailbox is deleted when its session ends.
@@ -50,6 +62,7 @@
   </li>
 </ul>
 <p>
-  One gap: every session's <code>~/.claude</code> is the same host directory, transcripts
-  included, so a number said in one session can be read from another.
+  A session sees only its own project's transcripts and prompt history, so a number said in one
+  project's session cannot be read from another project's. Two sessions in the same project share
+  them.
 </p>

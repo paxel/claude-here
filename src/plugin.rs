@@ -35,14 +35,38 @@ const SKILLS: &[(&str, &str)] = &[
 /// The phone line's MCP server (here-1041), run by the container's python3.
 pub(crate) const PHONE_SERVER: &str = include_str!("../images/phone-server.py");
 
-/// `.mcp.json` of the plugin: the phone server, started by Claude Code with
-/// the session's environment, so it finds its number and mailbox.
-fn mcp_json() -> Value {
+/// The `--settings` of a session with a phone line: hooks that put waiting
+/// calls into the conversation, with every prompt the user sends
+/// (`UserPromptSubmit`) and before the bot stops (`Stop`), so calls are seen
+/// without channels and without polling. Per session for the same reason as
+/// [`phone_mcp_config`].
+pub fn phone_settings(plugin: &Path) -> Value {
+    let server = plugin.join("phone").join("server.py");
+    let hook = |event: &str| {
+        json!([{ "hooks": [{
+            "type": "command",
+            "command": format!("python3 {} hook {event}", server.display()),
+        }]}])
+    };
+    json!({
+        "hooks": {
+            "UserPromptSubmit": hook("prompt"),
+            "Stop": hook("stop"),
+        }
+    })
+}
+
+/// The `--mcp-config` of a session with a phone line: the phone server from
+/// the plugin directory `plugin` (as the container sees it), started by Claude
+/// Code with the session's environment, so it finds its number and mailbox.
+/// The plugin is shared by every session, so the server is not in its
+/// `.mcp.json`: a session without a line runs no phone server.
+pub fn phone_mcp_config(plugin: &Path) -> Value {
     json!({
         "mcpServers": {
             "phone": {
                 "command": "python3",
-                "args": ["${CLAUDE_PLUGIN_ROOT}/phone/server.py"],
+                "args": [plugin.join("phone").join("server.py").display().to_string()],
             }
         }
     })
@@ -126,10 +150,6 @@ fn files(chain: &[&Toolchain]) -> Result<Vec<(PathBuf, String)>> {
         ),
     ];
     out.push((
-        PathBuf::from(".mcp.json"),
-        serde_json::to_string_pretty(&mcp_json()).context("serializing .mcp.json")?,
-    ));
-    out.push((
         PathBuf::from("phone").join("server.py"),
         PHONE_SERVER.to_string(),
     ));
@@ -160,6 +180,8 @@ pub fn generate(dir: &Path, chain: &[&Toolchain]) -> Result<String> {
         }
         fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
     }
+    // Up to 0.7 the plugin started the phone server for every session.
+    let _ = fs::remove_file(dir.join(".mcp.json"));
     fs::write(&marker, format!("{hash}\n"))
         .with_context(|| format!("writing {}", marker.display()))?;
     Ok(hash)
@@ -212,18 +234,28 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_carries_the_phone_server() -> Result<()> {
+    fn the_plugin_carries_the_phone_server_without_starting_it() -> Result<()> {
         let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(".mcp.json"), "{}")?;
         generate(dir.path(), &[])?;
-        let mcp: Value = serde_json::from_str(&fs::read_to_string(dir.path().join(".mcp.json"))?)?;
+        assert!(!dir.path().join(".mcp.json").exists());
+        let server = fs::read_to_string(dir.path().join("phone/server.py"))?;
+        assert!(server.contains("phone_inbox"));
+        assert!(!server.contains("claude/channel"));
+        let hooks = phone_settings(Path::new("/p"));
+        assert_eq!(
+            hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+            "python3 /p/phone/server.py hook prompt"
+        );
+        assert_eq!(
+            hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "python3 /p/phone/server.py hook stop"
+        );
+        let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"));
         assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
         assert_eq!(
             mcp["mcpServers"]["phone"]["args"][0],
-            "${CLAUDE_PLUGIN_ROOT}/phone/server.py"
-        );
-        assert!(
-            fs::read_to_string(dir.path().join("phone/server.py"))?
-                .contains("notifications/claude/channel")
+            "/home/ni/.claude_here/plugin/phone/server.py"
         );
         Ok(())
     }

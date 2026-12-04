@@ -41,9 +41,11 @@ the missing approvers and stale-review dismissal, so it stays below maximal."""
 [[IgnoredAlerts]]
 tool = "Scorecard"
 rule = "MaintainedID"
-ignoreUntil = 2026-12-18
+ignoreUntil = 2026-12-28
 reason = """The repository was created on 2026-09-19; Scorecard flags every repository younger \
-than 90 days, whatever its activity. The finding ends by itself on 2026-12-18."""
+than 90 days, whatever its activity. The finding ends by itself on 2026-12-18, but Scorecard's \
+weekly scan (Monday 06:11) only clears it after the Security run of Monday 2026-12-21 (05:23), \
+so the acceptance lasts until the scan of 2026-12-21 has run."""
 
 # The same young repository: Scorecard's SASTID counts only pull requests merged with SAST, and
 # the first commits went straight to summer. Same date as MaintainedID; by then pull requests
