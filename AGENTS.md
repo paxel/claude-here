@@ -37,7 +37,7 @@ Prefix `here`, as in `here-1028`. See `docs/agents/ticket-ids.md`.
 * `src/git.rs` — discovery of `.git` dirs to protect in `ro` mode.
 * `src/net/` — session files, summaries, reports.
 * `src/state.rs` — each project's own part of the container's `~/.claude` (transcripts, prompt history), mounted over the shared home.
-* `src/phone.rs` — the phone line between sessions: numbers, mailboxes, the host switchboard (`images/phone-server.py` is its MCP server).
+* `src/phone.rs` — the phone line between sessions: numbers, mailboxes, the host switchboard (`images/phone-server.py` is its MCP server, tested in `tests/phone/`).
 * `src/proxy/` — the secrets sidecar (`claude_here proxy`): SNI, HTTP header rewriting, the session CA (ADR 0012).
 * `site/` — the documentation site's pages (HTML fragments with a front-matter comment) and
   assets; `scripts/build-site.js` builds one version, `scripts/build-site-all.js` every release
@@ -87,6 +87,13 @@ version `.nvmrc` pins:
 npm ci --ignore-scripts
 npx prettier --check . && npx eslint --max-warnings 0 . && npx tsc --noEmit
 npm run test:coverage
+```
+
+A change to `images/phone-server.py` or `tests/phone/` needs the phone server's tests, with
+coverage.py from `tests/phone/requirements.txt`; CI keeps their coverage as part `phone`:
+
+```sh
+python3 -m coverage run --rcfile=tests/phone/coveragerc -m unittest discover -s tests/phone
 ```
 
 A change to `site/assets/site.js` or `tests/ui/` also needs the browser tests. Playwright builds

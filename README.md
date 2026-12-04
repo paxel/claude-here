@@ -8,6 +8,7 @@
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpaxel%2Fclaude-here%2Fsummer%2F.github%2Fbadges%2Fcoverage-rust.json)](coverage-floors.toml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpaxel%2Fclaude-here%2Fsummer%2F.github%2Fbadges%2Fcoverage-site.json)](coverage-floors.toml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpaxel%2Fclaude-here%2Fsummer%2F.github%2Fbadges%2Fcoverage-ui.json)](coverage-floors.toml)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpaxel%2Fclaude-here%2Fsummer%2F.github%2Fbadges%2Fcoverage-phone.json)](coverage-floors.toml)
 [![Fuzz](https://github.com/paxel/claude-here/actions/workflows/fuzz.yml/badge.svg?branch=summer)](https://github.com/paxel/claude-here/actions/workflows/fuzz.yml)
 [![Release](https://img.shields.io/github/v/release/paxel/claude-here)](https://github.com/paxel/claude-here/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

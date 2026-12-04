@@ -4,7 +4,7 @@ name: CI
 # (format, lint set, clippy, tests, coverage ratchet), the TypeScript gate for the documentation
 # site's JavaScript (prettier, eslint, tsc, the site tests, coverage ratchet) and SonarQube
 # Cloud. The Docker
-# integration job is claude-here's own (docs/adr/0011-move-to-gates.md).
+# integration job and the phone server's job are claude-here's own (docs/adr/0011-move-to-gates.md).
 # A branch gets its run through its pull request; a run per push as well would be the same
 # jobs twice, and SonarQube Cloud analyses only the default branch and pull requests.
 on:
@@ -78,6 +78,37 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
+  # The phone line's MCP server, images/phone-server.py, under its unittest tests in tests/phone/
+  # with coverage.py (pinned by hash), as part phone. The runner's python3 is the interpreter.
+  phone:
+    name: Phone server tests and the phone coverage floor
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install coverage.py
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes --only-binary :all: -r tests/phone/requirements.txt
+      - name: Phone server tests
+        run: |
+          mkdir -p coverage
+          "$RUNNER_TEMP/venv/bin/python" -m coverage run --rcfile=tests/phone/coveragerc -m unittest discover -s tests/phone
+          "$RUNNER_TEMP/venv/bin/python" -m coverage xml --rcfile=tests/phone/coveragerc -o coverage/phone.xml
+          "$RUNNER_TEMP/venv/bin/python" -m coverage lcov --rcfile=tests/phone/coveragerc -o coverage/phone.lcov
+      # Before the floor check, so that a run under the floor still leaves its measurement.
+      - name: Keep the coverage for SonarQube Cloud
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-phone
+          path: coverage/phone.xml
+          if-no-files-found: error
+      - name: The phone part holds its floor
+        uses: paxel/gates/actions/ratchet@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+        with:
+          parts: phone
+
   # The real-image checks: the base and toolchain layers build on the runner's daemon, the
   # entrypoint runs, rootless podman starts inside the sandbox (ADR 0010) and a mounted CA
   # lands in the bundle (ADR 0009). The shared Rust gate has no Docker.
@@ -95,10 +126,10 @@ jobs:
       - run: sysctl kernel.apparmor_restrict_unprivileged_userns || true
       - run: cargo test --locked --test integration -- --ignored --test-threads=1 docker_toolchain ca_is
 
-  # After the jobs that measure: it reads coverage/rust.lcov, coverage/site.lcov and
-  # coverage/ui.lcov from their artifacts (sonar-project.properties).
+  # After the jobs that measure: it reads coverage/rust.lcov, coverage/site.lcov,
+  # coverage/ui.lcov and coverage/phone.xml from their artifacts (sonar-project.properties).
   sonar:
-    needs: [rust, ts, ui]
+    needs: [rust, ts, ui, phone]
     uses: paxel/gates/.github/workflows/sonar.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
     secrets:
       sonar-token: ${{ secrets.SQ_TOKEN }}

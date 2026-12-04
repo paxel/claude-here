@@ -20,3 +20,10 @@ floor = 95.75
 name = "ui"
 lcov = "coverage/ui.lcov"
 floor = 92.33
+
+# The phone line's MCP server, images/phone-server.py, measured by the unittest tests in
+# tests/phone/ under coverage.py (ci.yml, job phone).
+[[parts]]
+name = "phone"
+lcov = "coverage/phone.lcov"
+floor = 99.90
