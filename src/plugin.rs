@@ -246,7 +246,10 @@ mod tests {
         assert!(!dir.path().join(".mcp.json").exists());
         let server = fs::read_to_string(dir.path().join("phone/server.py"))?;
         assert!(server.contains("phone_inbox"));
-        assert!(!server.contains("claude/channel"));
+        assert!(
+            server.contains("--ring"),
+            "the server rings only when asked"
+        );
         let hooks = phone_settings(Path::new("/p"));
         assert_eq!(
             hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
@@ -258,6 +261,12 @@ mod tests {
         );
         let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"), false);
         assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
+        assert_eq!(
+            mcp["mcpServers"]["phone"]["args"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let ringing = phone_mcp_config(Path::new("/p"), true);
+        assert_eq!(ringing["mcpServers"]["phone"]["args"][1], "--ring");
         assert_eq!(
             mcp["mcpServers"]["phone"]["args"][0],
             "/home/ni/.claude_here/plugin/phone/server.py"
