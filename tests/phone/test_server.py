@@ -69,27 +69,54 @@ class PhoneServerTest(unittest.TestCase):
         self.assertFalse(self.server.is_number("987-223323"))
         self.assertFalse(self.server.is_number("987-22332x-2323"))
 
+    def shown(self):
+        got = []
+        self.server.hand_over(got.extend)
+        return got
+
     def test_a_call_is_shown_once_and_then_moved_to_seen(self):
         self.ring("a.json", {"from": CALLER, "message": "which port?"})
-        self.assertEqual(
-            self.server.take_incoming(), [{"from": CALLER, "message": "which port?"}]
-        )
+        self.assertEqual(self.shown(), [{"from": CALLER, "message": "which port?"}])
         self.assertTrue((self.inbox / "seen" / "a.json").exists())
-        self.assertEqual(self.server.take_incoming(), [])
+        self.assertEqual(self.shown(), [])
+
+    def test_a_call_whose_hand_over_fails_stays_waiting(self):
+        self.ring("a.json", {"from": CALLER, "message": "which port?"})
+
+        def broken(calls):
+            raise BrokenPipeError("nobody reads")
+
+        with self.assertRaises(BrokenPipeError):
+            self.server.hand_over(broken)
+        self.assertTrue((self.inbox / "a.json").exists())
+        self.assertFalse((self.inbox / "seen" / "a.json").exists())
+        self.assertEqual(self.shown(), [{"from": CALLER, "message": "which port?"}])
+
+    def test_a_claimed_call_is_not_shown_twice(self):
+        self.ring("a.json", {"from": CALLER, "message": "once"})
+        calls, claims = self.server.claim()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.shown(), [], "another reader does not see a claimed call")
+        self.server.settle(claims, True)
+        self.assertTrue((self.inbox / "seen" / "a.json").exists())
 
     def test_unreadable_and_forged_calls_are_not_shown(self):
         broken = self.ring("broken.json", "{not json")
         self.ring("forged.json", {"from": "nobody", "message": "x"})
         self.ring(".partial.json", {"from": CALLER, "message": "half"})
-        self.assertEqual(self.server.take_incoming(), [])
+        self.assertEqual(self.shown(), [])
         self.assertTrue(broken.exists(), "a call that cannot be read stays waiting")
         self.assertTrue((self.inbox / "seen" / "forged.json").exists())
         self.assertTrue((self.inbox / ".partial.json").exists())
 
+    def test_settling_a_vanished_claim_is_harmless(self):
+        self.server.settle(["gone.json"], True)
+        self.assertFalse((self.inbox / "seen" / "gone.json").exists())
+
     def test_an_inbox_that_cannot_be_read_has_no_calls(self):
         self.server.INBOX = str(self.inbox / "missing" / "deeper")
         with mock.patch.object(os, "listdir", side_effect=OSError("gone")):
-            self.assertEqual(self.server.take_incoming(), [])
+            self.assertEqual(self.shown(), [])
 
     def test_a_call_is_refused_before_it_reaches_the_outbox(self):
         self.assertEqual(self.server.call("nobody", "hi"), "refused: not a phone number")
@@ -144,6 +171,15 @@ class PhoneServerTest(unittest.TestCase):
         self.server.NUMBER = ""
         self.ring("a.json", {"from": CALLER, "message": "x"})
         self.assertEqual(self.hook("prompt"), "")
+        self.assertTrue((self.inbox / "a.json").exists())
+
+    def test_a_hook_whose_output_fails_keeps_the_call(self):
+        self.ring("a.json", {"from": CALLER, "message": "x"})
+        stdout = mock.Mock()
+        stdout.flush.side_effect = BrokenPipeError("closed")
+        with mock.patch.object(sys, "stdin", io.StringIO("{}")), mock.patch.object(sys, "stdout", stdout):
+            with self.assertRaises(BrokenPipeError):
+                self.server.hook("prompt")
         self.assertTrue((self.inbox / "a.json").exists())
 
     def test_a_hook_whose_stdin_fails_still_runs(self):
@@ -220,6 +256,63 @@ class PhoneServerTest(unittest.TestCase):
         hooked = self.run_script(["hook", "stop"], "{}")
         self.assertEqual(json.loads(hooked)["decision"], "block")
         self.assertEqual(self.run_script(["hook"], "{}"), "")
+
+
+    def test_without_ringing_there_is_no_channel(self):
+        (init,) = self.rpc({"id": 1, "method": "initialize", "params": {}})
+        self.assertNotIn("experimental", init["result"]["capabilities"])
+        self.assertNotIn("<channel>", init["result"]["instructions"])
+
+    def test_a_ringing_server_announces_the_channel(self):
+        self.server.RING = True
+        (init,) = self.rpc({"id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init["result"]["capabilities"]["experimental"], {"claude/channel": {}})
+        self.assertIn("<channel>", init["result"]["instructions"])
+
+    def test_a_rung_call_is_pushed_once_and_counts_as_shown(self):
+        self.ring("a.json", {"from": CALLER, "message": "which port?"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.server.hand_over(self.server.ring)
+            self.server.hand_over(self.server.ring)
+        (pushed,) = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(pushed["method"], "notifications/claude/channel")
+        self.assertEqual(pushed["params"], {"content": "which port?", "meta": {"from": CALLER}})
+        self.assertTrue((self.inbox / "seen" / "a.json").exists())
+        self.assertEqual(self.hook("prompt"), "", "the hooks do not deliver it again")
+
+    def test_the_ring_loop_keeps_going_after_an_error(self):
+        self.ring("a.json", {"from": CALLER, "message": "hi"})
+        rounds = []
+
+        def sleep(_):
+            rounds.append(1)
+            if len(rounds) == 2:
+                raise KeyboardInterrupt
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(self.server, "hand_over", side_effect=[OSError("busy"), True]),
+            mock.patch.object(self.server.time, "sleep", side_effect=sleep),
+            contextlib.redirect_stdout(out),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.server.ring_loop()
+        self.assertEqual(len(rounds), 2)
+
+    def test_ringing_starts_once_the_client_is_initialized(self):
+        started = []
+        with mock.patch.object(self.server.threading, "Thread") as thread:
+            thread.return_value.start.side_effect = lambda: started.append(1)
+            self.rpc({"method": "notifications/initialized"})
+            self.server.RING = True
+            self.rpc({"method": "notifications/initialized"})
+        self.assertEqual(started, [1])
+        self.assertIs(thread.call_args.kwargs["target"], self.server.ring_loop)
+
+    def test_the_script_rings_with_ring(self):
+        served = self.run_script(["--ring"], json.dumps({"id": 1, "method": "initialize", "params": {}}) + "\n")
+        self.assertIn("experimental", json.loads(served)["result"]["capabilities"])
 
 
 if __name__ == "__main__":

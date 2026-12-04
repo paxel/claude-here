@@ -138,6 +138,7 @@ fn dry_run(
         } else {
             String::new()
         },
+        phone_channels: cfg.phone_channels,
         proxy: None,
     };
     if cfg.secrets == config::Secrets::Proxy {

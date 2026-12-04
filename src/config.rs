@@ -325,6 +325,9 @@ pub struct ConfigFile {
     pub gh: Option<bool>,
     /// Give the session a phone line to other sessions (off by default).
     pub phone: Option<bool>,
+    /// Ring the phone through a Claude Code channel: starts Claude Code with
+    /// `--dangerously-load-development-channels server:phone`. Implies `phone`.
+    pub phone_channels: Option<bool>,
     pub net_capture: Option<bool>,
     pub net_retention_days: Option<u32>,
     /// Check once a day whether a newer claude_here or Claude Code release
@@ -397,6 +400,7 @@ impl ConfigFile {
             ssh,
             gh,
             phone,
+            phone_channels,
             net_capture,
             net_retention_days,
             update_check,
@@ -449,7 +453,9 @@ pub struct Config {
     pub secrets: Secrets,
     pub ssh: bool,
     pub gh: bool,
+    /// A phone line: `phone`, or implied by `phone_channels`.
     pub phone: bool,
+    pub phone_channels: bool,
     pub net_capture: bool,
     pub net_retention_days: u32,
     pub update_check: bool,
@@ -519,7 +525,8 @@ impl From<ConfigFile> for Config {
             secrets: f.secrets.unwrap_or_default(),
             ssh: f.ssh.unwrap_or(false),
             gh: f.gh.unwrap_or(false),
-            phone: f.phone.unwrap_or(false),
+            phone: f.phone.unwrap_or(false) || f.phone_channels.unwrap_or(false),
+            phone_channels: f.phone_channels.unwrap_or(false),
             net_capture: f.net_capture.unwrap_or(false),
             net_retention_days: f.net_retention_days.unwrap_or(DEFAULT_NET_RETENTION_DAYS),
             update_check: f.update_check.unwrap_or(true),
@@ -645,11 +652,21 @@ mod tests {
         assert!(!c.net_capture, "capture is opt-in");
         assert!(c.update_check);
         assert_eq!(c.net_retention_days, 90);
-        assert!(!c.ssh && !c.gh && !c.phone);
+        assert!(!c.ssh && !c.gh && !c.phone && !c.phone_channels);
         assert_eq!(c.mcp, Vec::<String>::new());
         assert_eq!(c.truststore_password, "changeit");
         assert_eq!(c.ca, None);
         assert_eq!(c.memory.as_deref(), Some("8g"));
+    }
+
+    #[test]
+    fn a_ringing_phone_is_a_phone() {
+        let c: Config = ConfigFile {
+            phone_channels: Some(true),
+            ..ConfigFile::default()
+        }
+        .into();
+        assert!(c.phone && c.phone_channels);
     }
 
     #[test]

@@ -1,16 +1,12 @@
 # Changelog
 
-## [0.8.0]
+## [0.9.0]
 
 ### Added
-- Phone calls reach the bot without polling: waiting calls are added to the next prompt you send, and a bot that is about to stop answers them first ([here-1045](https://github.com/paxel/claude-here/issues/70)).
-
-### Changed
-- The phone line is opt-in: `--phone` or `phone = true` gives a session its number, and without it no phone server runs. Calls no longer ring, so Claude Code is no longer started with `--dangerously-load-development-channels` ([here-1043](https://github.com/paxel/claude-here/issues/68)).
-- A session sees only its own project's transcripts, prompt history, file history, pastes, shell snapshots and session environments; they live under `~/.config/claude_here/state/<project>/`. Settings, skills, plugins and the token stay shared. On a project's first run its transcripts move there and its prompt history is copied ([here-1046](https://github.com/paxel/claude-here/issues/71)).
+- `--phone-channels` (or `phone_channels = true`) makes phone calls ring, also for a bot that sits idle: Claude Code is started with its own `--dangerously-load-development-channels server:phone` and shows its warning; your own channels in that flag are kept. It implies `--phone`; without it the hooks carry the calls ([here-1049](https://github.com/paxel/claude-here/issues/75)).
 
 ### Fixed
-- Calls are no longer lost when the phone server restarts or a `-p` run ends: a call stays in the inbox on disk until it has been shown, then moves to `inbox/seen/` ([here-1044](https://github.com/paxel/claude-here/issues/69)).
+- A phone call is no longer lost when a hook or `phone_inbox` cannot hand it over: it moves to `inbox/seen/` only after it reached the conversation, and stays waiting otherwise ([here-1048](https://github.com/paxel/claude-here/issues/74)).
 
 ---
 

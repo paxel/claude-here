@@ -297,6 +297,8 @@ pub struct RunRequest {
     pub mcp: Vec<String>,
     /// This session's phone number (`phone::new_number`); empty for no line.
     pub phone: String,
+    /// Ring the line through a Claude Code channel (`phone_channels`).
+    pub phone_channels: bool,
     /// The secrets sidecar of this session (`secrets = "proxy"`).
     pub proxy: Option<ProxyPlan>,
 }
@@ -659,7 +661,7 @@ pub fn assemble(
     ));
 
     let claude_args = resume_args(req, facts, &mut warnings);
-    let command = claude_command(req.yolo, &claude_args, &info, &chome);
+    let command = claude_command(req, &claude_args, &info, &chome, facts.tty);
     let mut spec = RunSpec {
         image: req.image_tag.clone(),
         container_name: container_name(&facts.cwd, &req.session_id),
@@ -812,31 +814,55 @@ fn allowed_domains(cfg: &Config, chain: &[&Toolchain]) -> Vec<String> {
     v
 }
 
+/// Claude Code's flag that loads channels in development, here the phone's.
+const CHANNELS_FLAG: &str = "--dangerously-load-development-channels";
+/// The phone server as a channel, by its name in `--mcp-config`.
+const PHONE_CHANNEL: &str = "server:phone";
+
+/// Whether the session's phone rings through a channel: asked for, and
+/// interactive, since Claude Code ignores channels with `-p`.
+fn rings(req: &RunRequest, tty: bool) -> bool {
+    req.phone_channels && tty && !req.phone.is_empty()
+}
+
 /// `claude` plus the sandbox paragraph appended to its system prompt. A
 /// session with a phone line gets the phone server from the bundled plugin's
 /// directory under the container home `chome` through `--mcp-config`, and the
 /// hooks that deliver its calls through `--settings`; without one neither runs.
+/// A ringing line adds the phone to the user's own channel flag, or passes
+/// one before `--append-system-prompt`, which ends its list of channels.
 fn claude_command(
-    yolo: bool,
+    req: &RunRequest,
     claude_args: &[String],
     info: &SessionInfo,
     chome: &Path,
+    tty: bool,
 ) -> Vec<String> {
+    let ring = rings(req, tty);
+    let mut args = claude_args.to_vec();
+    let own_flag = args
+        .iter()
+        .position(|a| a == CHANNELS_FLAG || a.starts_with(&format!("{CHANNELS_FLAG}=")));
     let mut command = vec!["claude".to_string()];
-    if yolo {
+    if req.yolo {
         command.push("--dangerously-skip-permissions".into());
+    }
+    match own_flag {
+        Some(i) if ring => args.insert(i.saturating_add(1), PHONE_CHANNEL.to_string()),
+        None if ring => command.extend([CHANNELS_FLAG.to_string(), PHONE_CHANNEL.to_string()]),
+        _ => {}
     }
     command.extend(["--append-system-prompt".to_string(), info.system_prompt()]);
     if !info.phone.is_empty() {
         let plugin = chome.join(crate::plugin::CONTAINER_DIR);
         command.extend([
             "--mcp-config".to_string(),
-            crate::plugin::phone_mcp_config(&plugin).to_string(),
+            crate::plugin::phone_mcp_config(&plugin, ring).to_string(),
             "--settings".to_string(),
             crate::plugin::phone_settings(&plugin).to_string(),
         ]);
     }
-    command.extend(claude_args.iter().cloned());
+    command.extend(args);
     command
 }
 
@@ -1429,6 +1455,8 @@ fn print_banner(
         if yolo { " | YOLO" } else { "" },
         if req.phone.is_empty() {
             String::new()
+        } else if rings(req, assembled.spec.tty) {
+            format!(" | phone {} (rings)", req.phone)
         } else {
             format!(" | phone {}", req.phone)
         }
@@ -1476,6 +1504,7 @@ pub fn execute(
         } else {
             String::new()
         },
+        phone_channels: cfg.phone_channels,
         proxy: None,
     };
     let proxy = if cfg.secrets == Secrets::Proxy {
@@ -1670,6 +1699,7 @@ mod tests {
             toolchains: vec![],
             mcp: vec![],
             phone: "987-223323-2323".into(),
+            phone_channels: false,
             proxy: None,
         }
     }
@@ -2031,6 +2061,65 @@ mod tests {
         assert!(!no_line_args.contains("CLAUDE_HERE_PHONE="));
         assert!(!no_line_args.contains("--mcp-config"));
         assert!(!no_line_args.contains("--settings"));
+        Ok(())
+    }
+
+    /// `phone_channels` adds Claude Code's own channel flag before the system
+    /// prompt, or the phone to the user's own flag, and starts the server with
+    /// `--ring`; a `-p` run (no tty) gets no channel.
+    #[test]
+    fn a_ringing_phone_loads_the_phone_as_a_channel() -> Result<()> {
+        let conf = cfg(ConfigFile::default());
+        let ringing = RunRequest {
+            phone_channels: true,
+            ..req()
+        };
+        let args = assemble(&conf, &paths(), &facts(), &git(), &ringing)?
+            .spec
+            .to_args();
+        let flag = args
+            .iter()
+            .position(|a| a == CHANNELS_FLAG)
+            .ok_or_else(|| anyhow::anyhow!("no channel flag"))?;
+        assert_eq!(args[flag + 1], PHONE_CHANNEL);
+        assert_eq!(args[flag + 2], "--append-system-prompt");
+        assert!(args.join(" ").contains("server.py\",\"--ring\"]"));
+
+        let own = RunRequest {
+            claude_args: vec![
+                CHANNELS_FLAG.to_string(),
+                "plugin:foo@bar".to_string(),
+                "fix it".to_string(),
+            ],
+            ..ringing
+        };
+        let args = assemble(&conf, &paths(), &facts(), &git(), &own)?
+            .spec
+            .to_args();
+        assert_eq!(args.iter().filter(|a| *a == CHANNELS_FLAG).count(), 1);
+        let flag = args
+            .iter()
+            .position(|a| a == CHANNELS_FLAG)
+            .ok_or_else(|| anyhow::anyhow!("no channel flag"))?;
+        assert_eq!(
+            args[flag + 1..flag + 3],
+            [PHONE_CHANNEL.to_string(), "plugin:foo@bar".to_string()]
+        );
+
+        let headless = HostFacts {
+            tty: false,
+            ..facts()
+        };
+        let quiet = RunRequest {
+            phone_channels: true,
+            ..req()
+        };
+        let s = assemble(&conf, &paths(), &headless, &git(), &quiet)?
+            .spec
+            .to_args()
+            .join(" ");
+        assert!(!s.contains("development-channels"));
+        assert!(!s.contains("--ring"));
         Ok(())
     }
 
