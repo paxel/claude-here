@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """claude_here phone line: an MCP server over stdio, standard library only.
 
-Tools: phone_number, phone_call, phone_inbox. Incoming calls are kept for
-phone_inbox, which shows each call once. The host side, the
+Tools: phone_number, phone_call, phone_inbox. Incoming calls stay in the inbox
+on disk until they are shown; phone_inbox shows each call once and then moves
+it to inbox/seen/. Nothing is held in memory, so a restart loses no call. The host side, the
 switchboard in claude_here, moves calls between mailboxes; this server only
 sees its own inbox and outbox.
 """
@@ -54,8 +55,6 @@ TOOLS = [
 ]
 
 out_lock = threading.Lock()
-calls_lock = threading.Lock()
-unshown = []
 
 
 def send(obj):
@@ -71,8 +70,13 @@ def is_number(s):
 
 
 def take_incoming():
-    """Read and remove the calls in the inbox, oldest first."""
+    """The waiting calls, oldest first, each moved to inbox/seen/ once read.
+
+    A call that cannot be moved is left waiting and not returned, so it is
+    shown later rather than twice or never."""
+    seen = os.path.join(INBOX, "seen")
     try:
+        os.makedirs(seen, exist_ok=True)
         names = sorted(
             (n for n in os.listdir(INBOX) if n.endswith(".json") and not n.startswith(".")),
             key=lambda n: os.stat(os.path.join(INBOX, n)).st_mtime,
@@ -85,20 +89,12 @@ def take_incoming():
         try:
             with open(path, encoding="utf-8") as f:
                 call = json.load(f)
-            os.remove(path)
+            os.rename(path, os.path.join(seen, name))
         except (OSError, ValueError):
             continue
         if isinstance(call, dict) and is_number(str(call.get("from", ""))):
             calls.append({"from": call["from"], "message": str(call.get("message", ""))})
     return calls
-
-
-def collect_loop():
-    while True:
-        for call in take_incoming():
-            with calls_lock:
-                unshown.append(call)
-        time.sleep(0.5)
 
 
 def call(number, message):
@@ -163,10 +159,7 @@ def handle(msg):
             text = call(str(args.get("number", "")), str(args.get("message", "")))
             result = tool_result(text, text != "delivered")
         elif name == "phone_inbox":
-            with calls_lock:
-                unshown.extend(take_incoming())
-                shown = list(unshown)
-                unshown.clear()
+            shown = take_incoming()
             result = tool_result(json.dumps(shown) if shown else "no new calls")
         else:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown tool"}})
@@ -177,8 +170,6 @@ def handle(msg):
 
 
 def main():
-    if NUMBER:
-        threading.Thread(target=collect_loop, daemon=True).start()
     for line in sys.stdin:
         line = line.strip()
         if not line:

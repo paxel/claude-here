@@ -25,6 +25,10 @@ claude_here config set phone true          # this project</code></pre>
   A call does not ring. The bot finds its calls with its <code>phone_inbox</code> tool, which
   lists the calls received since it was last used.
 </p>
+<p>
+  A call stays in the inbox on disk until it has been shown, then moves to
+  <code>inbox/seen/</code>. A restarted phone server or a <code>-p</code> run loses no call.
+</p>
 
 <h2>How it works</h2>
 <p>

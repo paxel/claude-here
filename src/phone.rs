@@ -430,8 +430,8 @@ mod tests {
 
     /// The MCP server in the container, driven over stdio against a real
     /// switchboard: it answers the handshake without asking for channels,
-    /// lists a waiting call in its inbox, and gets a delivered or
-    /// not-in-service result for its own calls.
+    /// lists a waiting call once and moves it to `inbox/seen/`, and gets a
+    /// delivered or not-in-service result for its own calls.
     #[test]
     fn the_phone_server_lists_calls_and_calls_through_the_switchboard() -> Result<()> {
         use std::io::{BufRead, BufReader};
@@ -466,12 +466,13 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"phone_call","arguments":{"number":"222-222222-2222","message":"8080"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"phone_call","arguments":{"number":"333-333333-3333","message":"hi"}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"phone_inbox","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"phone_inbox","arguments":{}}}"#,
         ];
         for r in requests {
             writeln!(stdin, "{r}")?;
         }
         let mut seen: Vec<serde_json::Value> = Vec::new();
-        while seen.iter().filter(|v| v.get("id").is_some()).count() < 5 {
+        while seen.iter().filter(|v| v.get("id").is_some()).count() < 6 {
             let Some(line) = lines.next() else { break };
             seen.push(serde_json::from_str(&line?)?);
         }
@@ -497,6 +498,13 @@ mod tests {
         )?;
         assert_eq!(inbox[0]["message"], "what is the port?");
         assert_eq!(inbox[0]["from"], b);
+        // Shown once, then kept on disk under seen/ rather than deleted.
+        assert_eq!(by_id(6)["result"]["content"][0]["text"], "no new calls");
+        assert!(
+            mailbox(&root, a)
+                .join("inbox/seen/222-222222-2222-x.json")
+                .exists()
+        );
         let landed = fs::read_dir(mailbox(&root, b).join("inbox"))?.count();
         assert_eq!(landed, 1);
         Ok(())
