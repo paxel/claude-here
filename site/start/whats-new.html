@@ -1,52 +1,20 @@
-<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.6 to 0.7.0: the Atlassian twg toolchain, the Kata microVM runtime, the phone line between sessions, the secrets sidecar, /tmp on disk, and this documentation site." -->
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.7 to 0.8.0: the phone line is opt-in and no longer rings." -->
 <p class="lede">
-  0.7.0 adds four things a session can do or be: talk to Atlassian with <code>--twg</code>, run in
-  a Kata microVM, call another session, and keep its tokens in a sidecar. This page is the short
-  version of the
+  0.8.0 makes the phone line something you ask for. This page is the short version of the
   <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
 </p>
 
 <h2>Before you upgrade</h2>
 <p>
-  The entrypoint and the image files changed, so every image rebuilds once on its first start
-  after the upgrade. Nothing in your configuration has to change.
+  A session no longer has a phone line unless you start it with <code>--phone</code> or set
+  <code>phone = true</code>. Two sessions that call each other both need it.
 </p>
-
-<h2>New</h2>
-<ul>
-  <li>
-    <strong><code>--twg</code></strong> (alias <code>--atlassian</code>): Atlassian's Teamwork Graph
-    CLI with its agent skills and telemetry off; <code>ro</code> cloud mode allows its read commands
-    only. See <a href="../guide/cloud-modes.html#twg">Cloud modes</a>.
-  </li>
-  <li>
-    <strong><code>--runtime kata</code></strong>: the session in a Kata Containers microVM with its
-    own kernel, on native Linux. See <a href="../guide/kata.html">Kata microVM runtime</a>.
-  </li>
-  <li>
-    <strong>Phone line</strong>: every session has a random number, and a bot can call another
-    session's number. See <a href="../guide/phone.html">Phone line</a>.
-  </li>
-  <li>
-    <strong><code>--secrets proxy</code></strong>: Claude's token, <code>GH_TOKEN</code> and
-    <code>TWG_TOKEN</code> stay in a sidecar; the session holds placeholders. See
-    <a href="../guide/secrets.html">Secrets sidecar</a>.
-  </li>
-  <li>
-    <strong>This site</strong>: the documentation moved out of the README, one version per release.
-  </li>
-</ul>
 
 <h2>Changed</h2>
 <ul>
   <li>
-    Each session's <code>/tmp</code> lives under <code>~/.cache/claude_here/tmp/</code> on disk
-    instead of the host's <code>/tmp</code>, so it no longer takes RAM where <code>/tmp</code> is a
-    tmpfs.
+    <strong>Phone line</strong>: opt-in with <code>--phone</code>, and calls no longer ring, so
+    Claude Code is no longer started with its development-channels flag. The bot finds calls with
+    <code>phone_inbox</code>. See <a href="../guide/phone.html">Phone line</a>.
   </li>
-</ul>
-
-<h2>Security</h2>
-<ul>
-  <li>The azure layer installs python-semver 3.1.3, which fixes a ReDoS (GHSA-3qgw-g8j9-rcg4).</li>
 </ul>

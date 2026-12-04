@@ -429,10 +429,11 @@ mod tests {
     }
 
     /// The MCP server in the container, driven over stdio against a real
-    /// switchboard: it answers the handshake, rings for a waiting call, and
-    /// gets a delivered or not-in-service result for its own calls.
+    /// switchboard: it answers the handshake without asking for channels,
+    /// lists a waiting call in its inbox, and gets a delivered or
+    /// not-in-service result for its own calls.
     #[test]
-    fn the_phone_server_rings_and_calls_through_the_switchboard() -> Result<()> {
+    fn the_phone_server_lists_calls_and_calls_through_the_switchboard() -> Result<()> {
         use std::io::{BufRead, BufReader};
         use std::process::{Command, Stdio};
 
@@ -464,16 +465,13 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"phone_number","arguments":{}}}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"phone_call","arguments":{"number":"222-222222-2222","message":"8080"}}}"#,
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"phone_call","arguments":{"number":"333-333333-3333","message":"hi"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"phone_inbox","arguments":{}}}"#,
         ];
         for r in requests {
             writeln!(stdin, "{r}")?;
         }
         let mut seen: Vec<serde_json::Value> = Vec::new();
-        let rang = |got: &[serde_json::Value]| {
-            got.iter()
-                .any(|v| v["method"] == "notifications/claude/channel")
-        };
-        while seen.iter().filter(|v| v.get("id").is_some()).count() < 4 || !rang(&seen) {
+        while seen.iter().filter(|v| v.get("id").is_some()).count() < 5 {
             let Some(line) = lines.next() else { break };
             seen.push(serde_json::from_str(&line?)?);
         }
@@ -487,17 +485,18 @@ mod tests {
                 .cloned()
                 .unwrap_or_default()
         };
-        assert!(by_id(1)["result"]["capabilities"]["experimental"]["claude/channel"].is_object());
+        assert!(by_id(1)["result"]["capabilities"]["experimental"].is_null());
         assert_eq!(by_id(2)["result"]["content"][0]["text"], a);
         assert_eq!(by_id(3)["result"]["content"][0]["text"], DELIVERED);
         assert_eq!(by_id(4)["result"]["content"][0]["text"], NOT_IN_SERVICE);
-        let channel_event = seen
-            .iter()
-            .find(|v| v["method"] == "notifications/claude/channel")
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(channel_event["params"]["content"], "what is the port?");
-        assert_eq!(channel_event["params"]["meta"]["from"], b);
+        assert!(seen.iter().all(|v| v.get("method").is_none()));
+        let inbox: serde_json::Value = serde_json::from_str(
+            by_id(5)["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("[]"),
+        )?;
+        assert_eq!(inbox[0]["message"], "what is the port?");
+        assert_eq!(inbox[0]["from"], b);
         let landed = fs::read_dir(mailbox(&root, b).join("inbox"))?.count();
         assert_eq!(landed, 1);
         Ok(())

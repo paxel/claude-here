@@ -658,7 +658,7 @@ pub fn assemble(
     ));
 
     let claude_args = resume_args(req, facts, &mut warnings);
-    let command = claude_command(facts.tty, req.yolo, &claude_args, &info);
+    let command = claude_command(req.yolo, &claude_args, &info, &chome);
     let mut spec = RunSpec {
         image: req.image_tag.clone(),
         container_name: container_name(&facts.cwd, &req.session_id),
@@ -811,29 +811,25 @@ fn allowed_domains(cfg: &Config, chain: &[&Toolchain]) -> Vec<String> {
     v
 }
 
-/// `claude` plus the sandbox paragraph appended to its system prompt. An
-/// interactive session with a phone line loads the bundled plugin's phone
-/// server as a channel, so calls ring; custom channels are a research preview
-/// and need the development flag, which Claude Code ignores with `-p`.
+/// `claude` plus the sandbox paragraph appended to its system prompt. A
+/// session with a phone line gets the phone server from the bundled plugin's
+/// directory under the container home `chome` through `--mcp-config`; without
+/// one no phone server runs.
 fn claude_command(
-    tty: bool,
     yolo: bool,
     claude_args: &[String],
     info: &SessionInfo,
+    chome: &Path,
 ) -> Vec<String> {
     let mut command = vec!["claude".to_string()];
     if yolo {
         command.push("--dangerously-skip-permissions".into());
     }
     command.extend(["--append-system-prompt".to_string(), info.system_prompt()]);
-    if tty && !info.phone.is_empty() {
+    if !info.phone.is_empty() {
         command.extend([
-            "--dangerously-load-development-channels".to_string(),
-            format!(
-                "plugin:{}@{}",
-                crate::plugin::PLUGIN,
-                crate::plugin::MARKETPLACE
-            ),
+            "--mcp-config".to_string(),
+            crate::plugin::phone_mcp_config(&chome.join(crate::plugin::CONTAINER_DIR)).to_string(),
         ]);
     }
     command.extend(claude_args.iter().cloned());
@@ -1409,7 +1405,7 @@ fn print_banner(
         format!(" | mcp {}", req.mcp.join(","))
     };
     eprintln!(
-        "claude_here: session {} | image {} | git {}{} | cloud {}{mcp} | net {}{}{} | phone {}",
+        "claude_here: session {} | image {} | git {}{} | cloud {}{mcp} | net {}{}{}{}",
         printable_session_id(&req.session_id),
         assembled.info.image,
         cfg.git_mode,
@@ -1427,7 +1423,11 @@ fn print_banner(
             ""
         },
         if yolo { " | YOLO" } else { "" },
-        req.phone
+        if req.phone.is_empty() {
+            String::new()
+        } else {
+            format!(" | phone {}", req.phone)
+        }
     );
 }
 
@@ -1467,7 +1467,11 @@ pub fn execute(
         session_id: new_session_id(),
         toolchains: chain,
         mcp: Vec::new(),
-        phone: crate::phone::new_number()?,
+        phone: if cfg.phone {
+            crate::phone::new_number()?
+        } else {
+            String::new()
+        },
         proxy: None,
     };
     let proxy = if cfg.secrets == Secrets::Proxy {
@@ -1483,7 +1487,9 @@ pub fn execute(
     // with the default mode.
     prepare_session_tmp(paths, facts.uid, &req.session_id)?;
     let phone_root = paths.phone_root();
-    crate::phone::open_line(&phone_root, &req.phone)?;
+    if !req.phone.is_empty() {
+        crate::phone::open_line(&phone_root, &req.phone)?;
+    }
     let tmp_dir = session_tmp_dir(paths, &req.session_id);
     req.mcp = prepare_host_dirs(
         paths,
@@ -1511,9 +1517,12 @@ pub fn execute(
     {
         crate::init::write_env_file(&gh_file, "GH_TOKEN", token)?;
     }
-    let switchboard = crate::phone::Switchboard::start(phone_root.clone(), req.phone.clone());
+    let switchboard = (!req.phone.is_empty())
+        .then(|| crate::phone::Switchboard::start(phone_root.clone(), req.phone.clone()));
     let code = docker.run_inherit(&assembled.spec.to_args());
-    switchboard.stop();
+    if let Some(switchboard) = switchboard {
+        switchboard.stop();
+    }
     drop(sidecar);
     crate::phone::close_line(&phone_root, &req.phone);
     let _ = fs::remove_file(&gh_file);
@@ -1965,8 +1974,8 @@ mod tests {
     }
 
     /// Only this number's inbox and outbox reach the container, the number is
-    /// in its environment and prompt, and an interactive session loads the
-    /// phone server as a channel.
+    /// in its environment and prompt, and the phone server is configured for
+    /// this session only, without Claude Code's development channels.
     #[test]
     fn the_phone_mounts_only_its_own_mailbox() -> Result<()> {
         let conf = cfg(ConfigFile::default());
@@ -1982,21 +1991,16 @@ mod tests {
         assert!(!s.contains("/home/axel/.cache/claude_here/phone:"));
         assert!(s.contains("-e CLAUDE_HERE_PHONE=987-223323-2323"));
         assert_eq!(a.info.phone, "987-223323-2323");
-        assert!(
-            s.contains("--dangerously-load-development-channels plugin:claude-here@claude_here")
-        );
-
-        let batch = HostFacts {
-            tty: false,
-            ..facts()
-        };
-        let batch_run = assemble(&conf, &paths(), &batch, &git(), &req())?;
-        assert!(
-            !batch_run
-                .spec
-                .to_args()
-                .join(" ")
-                .contains("development-channels")
+        assert!(!s.contains("development-channels"));
+        let config = args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .and_then(|i| args.get(i + 1))
+            .ok_or_else(|| anyhow::anyhow!("no --mcp-config"))?;
+        let config: serde_json::Value = serde_json::from_str(config)?;
+        assert_eq!(
+            config["mcpServers"]["phone"]["args"][0],
+            "/home/ni/.claude_here/plugin/phone/server.py"
         );
 
         let none = RunRequest {
@@ -2007,6 +2011,7 @@ mod tests {
         let no_line_args = no_line.spec.to_args().join(" ");
         assert!(!no_line_args.contains("/phone/"));
         assert!(!no_line_args.contains("CLAUDE_HERE_PHONE="));
+        assert!(!no_line_args.contains("--mcp-config"));
         Ok(())
     }
 

@@ -168,6 +168,9 @@ pub struct RunFlags {
     /// Hand the host gh token to the container (git mode full only).
     #[arg(long)]
     pub gh: bool,
+    /// Give this session a phone line to other sessions.
+    #[arg(long)]
+    pub phone: bool,
     /// Raw docker run argument, appended before the image. Repeatable.
     #[arg(long = "docker-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub docker_arg: Vec<String>,
@@ -237,6 +240,7 @@ impl RunFlags {
             mcp: self.mcp.clone(),
             ssh: self.ssh.then_some(true),
             gh: self.gh.then_some(true),
+            phone: self.phone.then_some(true),
             net_capture: if self.net_log {
                 Some(true)
             } else {
@@ -505,6 +509,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--atlassian",
     "--ssh",
     "--gh",
+    "--phone",
     "--net-log",
     "--no-net-log",
     "--rebuild",
