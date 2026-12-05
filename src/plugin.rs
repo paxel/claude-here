@@ -40,21 +40,32 @@ pub(crate) const PHONE_SERVER: &str = include_str!("../images/phone-server.py");
 /// (`UserPromptSubmit`) and before the bot stops (`Stop`), so calls are seen
 /// without channels and without polling. Per session for the same reason as
 /// [`phone_mcp_config`].
-pub fn phone_settings(plugin: &Path) -> Value {
+/// With `wake` (an interactive session) a second Stop hook runs in the
+/// background (`asyncRewake`): it waits for a call and wakes the idle bot
+/// with it (here-1051).
+pub fn phone_settings(plugin: &Path, wake: bool) -> Value {
     let server = plugin.join("phone").join("server.py");
-    let hook = |event: &str| {
-        json!([{ "hooks": [{
+    let command = |event: &str| format!("python3 {} hook {event}", server.display());
+    let mut stop = vec![json!({ "type": "command", "command": command("stop") })];
+    if wake {
+        stop.push(json!({
             "type": "command",
-            "command": format!("python3 {} hook {event}", server.display()),
-        }]}])
-    };
+            "command": command("wait"),
+            "asyncRewake": true,
+            "timeout": WAKE_TIMEOUT_SECS,
+        }));
+    }
     json!({
         "hooks": {
-            "UserPromptSubmit": hook("prompt"),
-            "Stop": hook("stop"),
+            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": command("prompt") }] }],
+            "Stop": [{ "hooks": stop }],
         }
     })
 }
+
+/// How long a waiting phone hook may wait for a call: a week. After that the
+/// bot is woken only by the next prompt or turn end, which start a new one.
+const WAKE_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// The `--mcp-config` of a session with a phone line: the phone server from
 /// the plugin directory `plugin` (as the container sees it), started by Claude
@@ -250,7 +261,7 @@ mod tests {
             server.contains("--ring"),
             "the server rings only when asked"
         );
-        let hooks = phone_settings(Path::new("/p"));
+        let hooks = phone_settings(Path::new("/p"), false);
         assert_eq!(
             hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
             "python3 /p/phone/server.py hook prompt"
@@ -259,6 +270,16 @@ mod tests {
             hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
             "python3 /p/phone/server.py hook stop"
         );
+        assert_eq!(
+            hooks["hooks"]["Stop"][0]["hooks"].as_array().map(Vec::len),
+            Some(1),
+            "a session without a terminal has no waiter"
+        );
+        let waking = phone_settings(Path::new("/p"), true);
+        let waiter = &waking["hooks"]["Stop"][0]["hooks"][1];
+        assert_eq!(waiter["command"], "python3 /p/phone/server.py hook wait");
+        assert_eq!(waiter["asyncRewake"], true);
+        assert_eq!(waiter["timeout"], 604_800);
         let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"), false);
         assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
         assert_eq!(

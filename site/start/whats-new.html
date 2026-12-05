@@ -1,24 +1,15 @@
-<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.8 to 0.9.0: with --phone-channels a call rings again through Claude Code's channels, and a call is no longer lost when its hand-over fails." -->
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.9.0 to 0.9.1: a call wakes a bot that sits idle, also without channels." -->
 <p class="lede">
-  0.9.0 lets the phone ring again where Claude Code's channels are allowed, next to the hooks that
-  carry calls where they are not. This page is the short version of the
+  0.9.1 makes a call reach a bot that sits idle at the prompt without channels. This page is the
+  short version of the
   <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
 </p>
 
 <h2>Added</h2>
 <ul>
   <li>
-    <strong>Ringing</strong>: <code>--phone-channels</code> (or <code>phone_channels = true</code>)
-    starts Claude Code with <code>--dangerously-load-development-channels server:phone</code>, so
-    a call reaches even an idle bot at once. Claude Code warns about the flag at start. It implies
-    <code>--phone</code>. See <a href="../guide/phone.html#ringing">Ringing</a>.
-  </li>
-</ul>
-
-<h2>Fixed</h2>
-<ul>
-  <li>
-    A call is no longer lost when a hook or <code>phone_inbox</code> cannot hand it over: it moves
-    to <code>inbox/seen/</code> only once it has reached the conversation.
+    <strong>Wake-up</strong>: a call wakes an idle bot, which answers it without you typing. A
+    <code>Stop</code> hook in the background waits for calls; no channels and no warning. See
+    <a href="../guide/phone.html">Phone line</a>.
   </li>
 </ul>

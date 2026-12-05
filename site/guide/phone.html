@@ -1,4 +1,4 @@
-<!-- page: title="Phone line" track="guide" order=9 summary="With --phone a session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls arrive, how --phone-channels makes them ring, how mailboxes work, and what keeps a bot from calling around." -->
+<!-- page: title="Phone line" track="guide" order=9 summary="With --phone a session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls arrive and wake an idle bot, how --phone-channels makes them ring, how mailboxes work, and what keeps a bot from calling around." -->
 <p class="lede">
   Two sessions working on the same thing can call each other. A session started with
   <code>--phone</code> gets a new random
@@ -22,9 +22,13 @@ claude_here config set phone true          # this project</code></pre>
 
 <h2>How a call arrives</h2>
 <p>
-  A call does not ring. It reaches the bot in one of three ways:
+  A call reaches the bot in one of these ways:
 </p>
 <ul>
+  <li>
+    while the bot sits idle at the prompt: it wakes up with the call and answers it, without you
+    typing anything;
+  </li>
   <li>with the next prompt you send, added to it;</li>
   <li>
     when the bot finishes a piece of work: before it stops, it gets the waiting calls and answers
@@ -33,10 +37,16 @@ claude_here config set phone true          # this project</code></pre>
   <li>when the bot asks for them with its <code>phone_inbox</code> tool.</li>
 </ul>
 <p>
-  A bot that sits idle at the prompt sees a call only once you type, unless the phone rings (below).
-  claude_here passes the two hooks (<code>UserPromptSubmit</code> and <code>Stop</code>) and the
+  claude_here passes the hooks (<code>UserPromptSubmit</code> and <code>Stop</code>) and the
   phone server to Claude Code for this session only, with <code>--settings</code> and
-  <code>--mcp-config</code>.
+  <code>--mcp-config</code>. The wake-up is a second <code>Stop</code> hook that Claude Code runs
+  in the background (<code>asyncRewake</code>): it waits for a call, for up to a week, and needs
+  no channels. A <code>-p</code> run has no wake-up.
+</p>
+<p>
+  Claude Code holds back a wake-up after 8 quick ones in a row, such as two bots calling each
+  other back and forth; the call then waits for the next turn.
+  <code>CLAUDE_CODE_STOP_HOOK_BLOCK_CAP</code> raises that limit.
 </p>
 <p>
   A call stays in the inbox on disk until it has reached the conversation, then moves to
@@ -48,12 +58,12 @@ claude_here config set phone true          # this project</code></pre>
 <pre><code>claude_here --phone-channels                  # this run
 claude_here config set phone_channels true    # this project</code></pre>
 <p>
-  With <code>--phone-channels</code> a call rings: it is pushed into the session at once, even
-  while the bot sits idle at the prompt. This uses Claude Code's channels, a research preview that
+  With <code>--phone-channels</code> a call rings: it is pushed into the session at once, also
+  while the bot is busy. This uses Claude Code's channels, a research preview that
   Claude Code loads only with <code>--dangerously-load-development-channels</code>. claude_here
   passes exactly that flag, with <code>server:phone</code>, and Claude Code shows its own warning
   about it at start. Where an organisation has channels disabled, leave
-  <code>--phone-channels</code> off: the hooks above carry the calls.
+  <code>--phone-channels</code> off: the hooks above carry the calls and wake an idle bot.
 </p>
 <p>
   Passing your own <code>--dangerously-load-development-channels</code> as well is fine:
