@@ -1,5 +1,10 @@
 # Older changes
 
+## [0.9.1] - 2026-12-05
+
+### Added
+- A phone call wakes a bot that sits idle, also without channels: a background Stop hook waits for calls and starts a turn with them ([here-1051](https://github.com/paxel/claude-here/issues/78)).
+
 ## [0.9.0] - 2026-12-04
 
 ### Added
