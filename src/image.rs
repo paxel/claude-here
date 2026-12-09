@@ -151,6 +151,12 @@ pub fn project_tag(stem: &str, has_user_layer: bool, project_dir: &Path) -> Stri
 /// BuildKit secret id under which the base build sees the company CA.
 pub const CA_SECRET: &str = "claude_here_ca";
 
+/// The CA's sha256 as `sha256sum` prints it, the base build's cache key for
+/// the CA step.
+pub fn ca_sha256(ca: &str) -> String {
+    hex::encode(Sha256::digest(ca.as_bytes()))
+}
+
 /// Hash of everything the base layer is built from: the files, the identity
 /// and the company CA, so a changed or removed CA rebuilds the chain.
 pub fn base_hash(id: &Identity, ca: Option<&str>) -> String {
@@ -290,10 +296,13 @@ impl Builder<'_> {
             secrets: Vec::new(),
             refresh: self.policy.refresh_base,
         };
-        if let Some(p) = &self.ca {
+        if let (Some(p), Some(text)) = (&self.ca, &ca) {
             build
                 .build_args
                 .push(("CH_CA_BUNDLE".to_string(), CA_BUNDLE.to_string()));
+            build
+                .build_args
+                .push(("CH_CA_SHA256".to_string(), ca_sha256(text)));
             build.secrets.push((CA_SECRET.to_string(), p.clone()));
         }
         self.docker.build(&build)?;
@@ -671,9 +680,20 @@ mod tests {
             DOCKERFILE_BASE.contains(&format!("install -m 644 /run/secrets/{CA_SECRET} {crt}"))
         );
         assert!(DOCKERFILE_BASE.contains("update-ca-certificates"));
+        assert!(DOCKERFILE_BASE.contains(&format!(
+            "ARG CH_CA_SHA256=\nENV NODE_EXTRA_CA_CERTS=${{CH_CA_BUNDLE}}\nRUN --mount=type=secret,id={CA_SECRET}"
+        )));
+        assert!(DOCKERFILE_BASE.contains(&format!(
+            "echo \"${{CH_CA_SHA256}}  /run/secrets/{CA_SECRET}\" | sha256sum -c -"
+        )));
+        assert_eq!(
+            ca_sha256("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         assert!(DOCKERFILE_BASE.contains(&format!("cert = {CA_BUNDLE}\\n' > /etc/pip.conf")));
         assert!(
-            DOCKERFILE_BASE.contains("ARG CH_CA_BUNDLE=\nENV NODE_EXTRA_CA_CERTS=${CH_CA_BUNDLE}")
+            DOCKERFILE_BASE
+                .contains("ARG CH_CA_BUNDLE=\nARG CH_CA_SHA256=\nENV NODE_EXTRA_CA_CERTS=")
         );
         // The CA step must come before the first download of the base.
         let ca_step = DOCKERFILE_BASE.find("/run/secrets/").unwrap_or(usize::MAX);
@@ -1248,6 +1268,32 @@ mod tests {
                 .into_iter()
                 .find(|c| c.starts_with("build -t claude_here:base-u1000 "));
             assert!(base.is_some_and(|c| c.contains(&format!("src={}", pem.display()))));
+
+            // The CA's content is the CA step's cache key: a changed CA passes
+            // another checksum, so the build cannot reuse the old layer.
+            let sums = |calls: Vec<String>| -> Vec<String> {
+                calls
+                    .into_iter()
+                    .filter(|c| c.starts_with("build -t claude_here:base-u1000 "))
+                    .filter_map(|c| {
+                        c.split_whitespace()
+                            .find(|a| a.starts_with("CH_CA_SHA256="))
+                            .map(str::to_string)
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                sums(e.fake.calls()),
+                [format!(
+                    "CH_CA_SHA256={}",
+                    ca_sha256("-----BEGIN CERTIFICATE-----\n")
+                )]
+            );
+            fs::write(&pem, "-----BEGIN CERTIFICATE-----\nB\n")?;
+            b.ensure(None, e.project.path())?;
+            let all = sums(e.fake.calls());
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert_ne!(all[0], all[1]);
             Ok(())
         }
 
