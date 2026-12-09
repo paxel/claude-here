@@ -56,12 +56,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # TLS-intercepting proxy. pip reads /etc/pip.conf; npm reads
 # NODE_EXTRA_CA_CERTS, which the build argument sets to the bundle only with a
 # CA and leaves empty (ignored by Node) without one. Without the secret this
-# step changes nothing.
+# step changes nothing. A secret's content is not part of the build cache key,
+# so CH_CA_SHA256 carries it: the step reruns when the CA changes or goes away.
 ARG CH_CA_BUNDLE=
+ARG CH_CA_SHA256=
 ENV NODE_EXTRA_CA_CERTS=${CH_CA_BUNDLE}
 RUN --mount=type=secret,id=claude_here_ca \
     if [ -s /run/secrets/claude_here_ca ]; then \
-      install -m 644 /run/secrets/claude_here_ca /usr/local/share/ca-certificates/claude_here.crt \
+      echo "${CH_CA_SHA256}  /run/secrets/claude_here_ca" | sha256sum -c - \
+   && install -m 644 /run/secrets/claude_here_ca /usr/local/share/ca-certificates/claude_here.crt \
    && update-ca-certificates \
    && printf '[global]\ncert = /etc/ssl/certs/ca-certificates.crt\n' > /etc/pip.conf; \
     fi

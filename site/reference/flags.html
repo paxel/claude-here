@@ -30,6 +30,7 @@ claude_here init|build|update|config|net|toolchains|volumes|completions|uninstal
       <td>Enable a <a href="../guide/toolchains.html">toolchain</a> (aliases included); any combination.</td>
     </tr>
     <tr><td><code>--toolchain NAME</code>, <code>-t NAME</code></td><td>The same by name. Repeatable.</td></tr>
+    <tr><td><code>--jdk 21|25|27</code></td><td>The <a href="../guide/toolchains.html#jdk">JDK</a> of the jvm toolchain. Default <code>21</code>; ignored with a note when jvm is off.</td></tr>
     <tr><td><code>--image NAME</code></td><td>Run a local image of your own instead of the toolchain chain; it must have <code>claude</code> in <code>PATH</code>.</td></tr>
     <tr><td><code>--git ro|commit|full</code></td><td><a href="../guide/git-modes.html">Git mode</a>. Default <code>ro</code>.</td></tr>
     <tr><td><code>--ssh</code>, <code>--gh</code></td><td>Forward the ssh agent; pass the host's <code>gh auth token</code> as <code>GH_TOKEN</code>. <code>full</code> git mode only.</td></tr>
