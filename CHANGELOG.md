@@ -13,6 +13,9 @@
 ### Removed
 - GraalVM's `native-image` is no longer in the jvm toolchain ([here-1053](https://github.com/paxel/claude-here/issues/83)).
 
+### Security
+- serde_json 1.0.157 and, in the python toolchain, filelock 4.4.1 fix published advisories.
+
 ---
 
 Historical changes have been moved to [OLDER_CHANGES.md](OLDER_CHANGES.md).
