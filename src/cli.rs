@@ -310,6 +310,9 @@ pub enum Command {
         /// Toolchain to include. Repeatable.
         #[arg(long = "toolchain", short = 't', value_name = "NAME")]
         toolchain: Vec<String>,
+        /// JDK major of the jvm toolchain: 21 (default), 25 or 27.
+        #[arg(long, value_name = "VERSION")]
+        jdk: Option<Jdk>,
         /// Rebuild everything.
         #[arg(long)]
         rebuild: bool,
@@ -640,6 +643,11 @@ mod tests {
             .err()
             .map_or_default(|e| e.to_string());
         assert!(bad.contains("use one of 21, 25, 27"), "{bad}");
+        let build = Cli::try_parse_from(v(&["claude_here", "build", "-t", "jvm", "--jdk", "27"]));
+        assert!(matches!(
+            build.map(|c| c.command),
+            Ok(Command::Build { jdk: Some(j), .. }) if j.major() == 27
+        ));
     }
 
     #[test]

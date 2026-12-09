@@ -62,6 +62,7 @@ claude_here config set toolchains '["rust"]' --global   # every project gets rus
   brings it, <code>jdk</code> is ignored and the start prints a note. A project's own
   <code>gradlew</code> or <code>mvnw</code> picks its build tool version; the image's
   <code>gradle</code> is 9.9.3, which runs on all three JDKs.
+  <code>claude_here build --toolchain jvm --jdk 25</code> builds the layer ahead of a session.
 </p>
 
 <h2>The image chain</h2>
