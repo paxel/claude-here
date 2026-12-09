@@ -652,6 +652,7 @@ pub fn assemble(
     );
 
     add_net_allowlist(cfg, &req.toolchains, &mut env, &mut warnings);
+    add_jdk_note(cfg, &req.toolchains, &mut warnings);
     let env_passthrough = add_env(cfg, facts, req, &chome, net_capture, &mut env);
 
     let info = session_info(cfg, facts, req, &cwd_c, &mounts, net_capture, ssh, gh);
@@ -799,6 +800,18 @@ fn add_net_allowlist(
         "egress allowlist active with {} domain(s); everything else is rejected. Run once with --net full and read `claude_here net top` to see what a build needs",
         allow.len()
     ));
+}
+
+/// `jdk` only shapes the jvm layer; elsewhere, typically from the global
+/// config, it is ignored, and the note says so.
+fn add_jdk_note(cfg: &Config, chain: &[&Toolchain], warnings: &mut Vec<String>) {
+    if let Some(jdk) = cfg.jdk
+        && !chain.iter().any(|t| t.name == "jvm")
+    {
+        warnings.push(format!(
+            "jdk = {jdk} is set, but the jvm toolchain is off; ignored"
+        ));
+    }
 }
 
 /// Hosts allowed in `allowlist` net mode: what every session needs, what the
@@ -1488,6 +1501,7 @@ pub fn execute(
             claude_version: claude_version(cfg, paths),
         },
         toolchains: chain.clone(),
+        jdk: cfg.jdk.unwrap_or_default(),
         policy,
         ca: cfg.ca.as_ref().map(|c| paths.expand_tilde(c)),
     };
@@ -1608,6 +1622,7 @@ pub fn build_reporting(cfg: &Config, paths: &HostPaths, policy: BuildPolicy) -> 
             claude_version: claude_version(cfg, paths),
         },
         toolchains: toolchain::resolve(&cfg.toolchains)?,
+        jdk: cfg.jdk.unwrap_or_default(),
         policy,
         ca: cfg.ca.as_ref().map(|c| paths.expand_tilde(c)),
     };
@@ -1637,6 +1652,7 @@ pub fn planned_tag(cfg: &Config, paths: &HostPaths, facts: &HostFacts) -> Result
             claude_version: cfg.claude_version.clone(),
         },
         toolchains: toolchain::resolve(&cfg.toolchains)?,
+        jdk: cfg.jdk.unwrap_or_default(),
         policy: BuildPolicy::default(),
         ca: cfg.ca.as_ref().map(|c| paths.expand_tilde(c)),
     };
@@ -2313,6 +2329,25 @@ mod tests {
                 .command
                 .contains(&"--dangerously-skip-permissions".to_string())
         }));
+    }
+
+    #[test]
+    fn a_jdk_without_the_jvm_toolchain_is_ignored_with_a_note() -> Result<()> {
+        let c = cfg(ConfigFile {
+            jdk: Some(crate::config::Jdk::try_from(25).map_err(anyhow::Error::msg)?),
+            ..Default::default()
+        });
+        let note = |r: &RunRequest| -> Result<bool> {
+            let a = assemble(&c, &paths(), &facts(), &git(), r)?;
+            Ok(a.warnings.iter().any(|w| w.contains("jdk = 25 is set")))
+        };
+        assert!(note(&req_with(&["node"]))?);
+        assert!(!note(&req_with(&["jvm"]))?);
+        assert!(!note(&req_with(&["android"]))?, "android brings jvm");
+        let unset = cfg(ConfigFile::default());
+        let a = assemble(&unset, &paths(), &facts(), &git(), &req_with(&["node"]))?;
+        assert!(!a.warnings.iter().any(|w| w.contains("jdk")));
+        Ok(())
     }
 
     #[test]

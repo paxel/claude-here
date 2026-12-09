@@ -264,7 +264,7 @@ pub const TOOLCHAINS: &[Toolchain] = &[
     Toolchain {
         name: "jvm",
         aliases: &[],
-        description: "GraalVM CE 21, Maven, Gradle, kotlinc, jdtls",
+        description: "Temurin JDK 21, 25 or 27 (`jdk`), Maven, Gradle, kotlinc, jdtls",
         order: 30,
         implies: &[],
         dockerfile: JVM,

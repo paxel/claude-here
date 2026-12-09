@@ -1,15 +1,27 @@
-<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.9.0 to 0.9.1: a call wakes a bot that sits idle, also without channels." -->
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.9.1 to 0.10.0: the jvm toolchain lets a project choose JDK 21, 25 or 27, from Eclipse Temurin." -->
 <p class="lede">
-  0.9.1 makes a call reach a bot that sits idle at the prompt without channels. This page is the
-  short version of the
+  0.10.0 lets a project choose its JDK. This page is the short version of the
   <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
 </p>
 
 <h2>Added</h2>
 <ul>
   <li>
-    <strong>Wake-up</strong>: a call wakes an idle bot, which answers it without you typing. A
-    <code>Stop</code> hook in the background waits for calls; no channels and no warning. See
-    <a href="../guide/phone.html">Phone line</a>.
+    <strong>JDK choice</strong>: <code>jdk = 25</code> in the configuration, or
+    <code>--jdk 25</code>, gives the jvm toolchain JDK 25; <code>21</code> stays the default and
+    <code>27</code> is the third choice. See <a href="../guide/toolchains.html#jdk">The JDK</a>.
   </li>
+</ul>
+
+<h2>Changed</h2>
+<ul>
+  <li>
+    <strong>Temurin</strong>: the jvm toolchain installs Eclipse Temurin instead of GraalVM CE, and
+    its <code>gradle</code> is 9.9.3 instead of 8.14.
+  </li>
+</ul>
+
+<h2>Removed</h2>
+<ul>
+  <li><strong>native-image</strong>: GraalVM's Native Image is no longer in the jvm toolchain.</li>
 </ul>

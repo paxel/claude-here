@@ -4,7 +4,7 @@
 use clap::{Args, Parser, Subcommand};
 
 use crate::config::{
-    CloudMode, ConfigFile, GitMode, MountMode, MountSpec, NetMode, Runtime, Secrets, TlsFile,
+    CloudMode, ConfigFile, GitMode, Jdk, MountMode, MountSpec, NetMode, Runtime, Secrets, TlsFile,
 };
 
 /// Subcommand names recognized when given as the first argument.
@@ -29,9 +29,12 @@ pub struct ToolchainFlags {
     /// rustup stable with clippy, rustfmt and rust-analyzer.
     #[arg(long, help_heading = "Toolchains")]
     pub rust: bool,
-    /// GraalVM 21, Maven, Gradle, kotlinc, jdtls.
+    /// Temurin JDK, Maven, Gradle, kotlinc, jdtls.
     #[arg(long, help_heading = "Toolchains")]
     pub jvm: bool,
+    /// JDK major of the jvm toolchain: 21 (default), 25 or 27.
+    #[arg(long, value_name = "VERSION", help_heading = "Toolchains")]
+    pub jdk: Option<Jdk>,
     /// Flutter and Dart SDK (alias: --flutter).
     #[arg(long, visible_alias = "flutter", help_heading = "Toolchains")]
     pub dart: bool,
@@ -236,6 +239,7 @@ impl RunFlags {
         ConfigFile {
             image: self.image.clone(),
             toolchains: self.toolchain_names(),
+            jdk: self.tc.jdk,
             git_mode: self.git,
             cloud_mode: self.cloud,
             net_mode: self.net,
@@ -485,6 +489,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--ca",
     "--memory",
     "--cpus",
+    "--jdk",
 ];
 /// Tool flags without a value.
 const BOOL_FLAGS: &[&str] = &[
@@ -622,6 +627,19 @@ mod tests {
             s.claude,
             v(&["--dangerously-load-development-channels", "plugin:foo@bar"])
         );
+    }
+
+    #[test]
+    fn jdk_takes_a_value_and_lands_in_the_cli_layer() {
+        let s = split_args(v(&["--jvm", "--jdk", "25", "-p", "hi"]));
+        assert_eq!(s.tool, v(&["--jvm", "--jdk", "25"]));
+        let f = parse(s.tool);
+        assert_eq!(f.as_config_layer().jdk.map(Jdk::major), Some(25));
+        assert_eq!(parse(v(&["--jvm"])).as_config_layer().jdk, None);
+        let bad = RunFlags::try_parse_from(v(&["claude_here", "--jdk", "17"]))
+            .err()
+            .map_or_default(|e| e.to_string());
+        assert!(bad.contains("use one of 21, 25, 27"), "{bad}");
     }
 
     #[test]

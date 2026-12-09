@@ -27,6 +27,77 @@ fn memory_limit(memory: Option<String>) -> Option<String> {
     }
 }
 
+/// The JDK majors the jvm toolchain installs; the first is the default.
+pub const JDKS: &[u32] = &[21, 25, 27];
+
+/// The JDK major of the jvm toolchain, one of `JDKS`. Each major is an image
+/// layer of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct Jdk(u32);
+
+impl Jdk {
+    pub fn major(self) -> u32 {
+        self.0
+    }
+
+    /// The jvm layer's name in the image chain: `jvm` for the default major,
+    /// so its tags stay as they were, `jvm25` and so on for the others.
+    pub fn layer_name(self) -> String {
+        if self == Self::default() {
+            "jvm".to_string()
+        } else {
+            format!("jvm{}", self.0)
+        }
+    }
+}
+
+impl Default for Jdk {
+    fn default() -> Self {
+        Self(21)
+    }
+}
+
+impl TryFrom<u32> for Jdk {
+    type Error = String;
+
+    fn try_from(major: u32) -> std::result::Result<Self, Self::Error> {
+        if JDKS.contains(&major) {
+            Ok(Self(major))
+        } else {
+            let allowed: Vec<String> = JDKS.iter().map(u32::to_string).collect();
+            Err(format!(
+                "jdk {major} is not offered; use one of {}",
+                allowed.join(", ")
+            ))
+        }
+    }
+}
+
+impl From<Jdk> for u32 {
+    fn from(jdk: Jdk) -> Self {
+        jdk.0
+    }
+}
+
+impl fmt::Display for Jdk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for Jdk {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let major: u32 = s
+            .trim()
+            .parse()
+            .with_context(|| format!("jdk '{s}' is not a number"))?;
+        Self::try_from(major).map_err(anyhow::Error::msg)
+    }
+}
+
 /// How much git is allowed to do inside the container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -335,6 +406,8 @@ pub struct ConfigFile {
     pub update_check: Option<bool>,
     /// `latest` or `stable` follows that channel; anything else is a pin.
     pub claude_version: Option<String>,
+    /// JDK major of the jvm toolchain, one of `JDKS`; ignored without jvm.
+    pub jdk: Option<Jdk>,
     pub memory: Option<String>,
     pub cpus: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -405,6 +478,7 @@ impl ConfigFile {
             net_retention_days,
             update_check,
             claude_version,
+            jdk,
             memory,
             cpus,
             node,
@@ -460,6 +534,8 @@ pub struct Config {
     pub net_retention_days: u32,
     pub update_check: bool,
     pub claude_version: String,
+    /// `None` when no layer sets it: the jvm toolchain then gets the default.
+    pub jdk: Option<Jdk>,
     pub memory: Option<String>,
     pub cpus: Option<f64>,
     pub env: Vec<String>,
@@ -531,6 +607,7 @@ impl From<ConfigFile> for Config {
             net_retention_days: f.net_retention_days.unwrap_or(DEFAULT_NET_RETENTION_DAYS),
             update_check: f.update_check.unwrap_or(true),
             claude_version: f.claude_version.unwrap_or_else(|| "latest".to_string()),
+            jdk: f.jdk,
             memory: memory_limit(f.memory),
             cpus: f.cpus,
             env: f.env,
@@ -657,6 +734,36 @@ mod tests {
         assert_eq!(c.truststore_password, "changeit");
         assert_eq!(c.ca, None);
         assert_eq!(c.memory.as_deref(), Some("8g"));
+    }
+
+    #[test]
+    fn jdk_is_one_of_the_offered_majors_and_the_last_layer_wins() -> Result<()> {
+        assert_eq!(Config::from(ConfigFile::default()).jdk, None);
+        assert_eq!(Jdk::default().major(), 21);
+        let global: ConfigFile = toml::from_str("jdk = 25")?;
+        let project: ConfigFile = toml::from_str("jdk = 27")?;
+        assert_eq!(global.jdk.map(Jdk::major), Some(25));
+        let merged = global.clone().merged_with(project);
+        assert_eq!(Config::from(merged).jdk.map(Jdk::major), Some(27));
+        let kept = global.merged_with(ConfigFile::default());
+        assert_eq!(kept.jdk.map(Jdk::major), Some(25));
+        let err = toml::from_str::<ConfigFile>("jdk = 17")
+            .err()
+            .map_or_default(|e| e.to_string());
+        assert!(
+            err.contains("jdk 17 is not offered; use one of 21, 25, 27"),
+            "{err}"
+        );
+        assert!("x".parse::<Jdk>().is_err());
+        assert_eq!(" 27 ".parse::<Jdk>()?.to_string(), "27");
+        assert_eq!(Jdk::default().layer_name(), "jvm");
+        assert_eq!("25".parse::<Jdk>()?.layer_name(), "jvm25");
+        let saved = toml::to_string(&ConfigFile {
+            jdk: Some("25".parse()?),
+            ..Default::default()
+        })?;
+        assert!(saved.contains("jdk = 25"), "{saved}");
+        Ok(())
     }
 
     #[test]

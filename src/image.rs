@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
+use crate::config::Jdk;
 use crate::docker::{Build, Docker};
 use crate::paths::HostPaths;
 use crate::run::CA_BUNDLE;
@@ -168,6 +169,9 @@ pub fn base_hash(id: &Identity, ca: Option<&str>) -> String {
     ])
 }
 
+/// The toolchain whose layer depends on `Builder::jdk`.
+const JVM: &str = "jvm";
+
 /// Orchestrates building the image chain.
 pub struct Builder<'a> {
     pub docker: &'a Docker,
@@ -175,6 +179,8 @@ pub struct Builder<'a> {
     pub identity: Identity,
     /// Toolchain layers in build order, as returned by `toolchain::resolve`.
     pub toolchains: Vec<&'static Toolchain>,
+    /// JDK major of the jvm layer, when jvm is in the chain.
+    pub jdk: Jdk,
     pub policy: BuildPolicy,
     /// `[tls] ca`, expanded: baked into the base layer's bundle so every
     /// download of every layer works behind a TLS-intercepting proxy
@@ -198,7 +204,7 @@ impl Builder<'_> {
         let mut tag = self.ensure_base()?;
         let mut names: Vec<String> = Vec::new();
         for t in &self.toolchains {
-            names.push(t.name.to_string());
+            names.push(self.layer_name(t));
             let layer_tag = chain_tag(self.identity.uid, &names);
             tag = self.ensure_toolchain(&layer_tag, t, &tag)?;
         }
@@ -218,8 +224,17 @@ impl Builder<'_> {
     }
 
     fn stem(&self) -> String {
-        let names: Vec<String> = self.toolchains.iter().map(|t| t.name.to_string()).collect();
+        let names: Vec<String> = self.toolchains.iter().map(|t| self.layer_name(t)).collect();
         chain_tag(self.identity.uid, &names)
+    }
+
+    /// A toolchain's name in the chain tag; the jvm layer's names its JDK.
+    fn layer_name(&self, toolchain: &Toolchain) -> String {
+        if toolchain.name == JVM {
+            self.jdk.layer_name()
+        } else {
+            toolchain.name.to_string()
+        }
     }
 
     /// `(tag, snippet)` of the global user layer and the project layer, in
@@ -291,6 +306,15 @@ impl Builder<'_> {
         for (name, content) in toolchain.files {
             inputs.extend([*name, *content]);
         }
+        let mut build_args = vec![
+            ("BASE".to_string(), parent.to_string()),
+            ("CH_USER".to_string(), self.identity.user.clone()),
+        ];
+        let jdk = self.jdk.to_string();
+        if toolchain.name == JVM {
+            inputs.push(&jdk);
+            build_args.push(("JDK".to_string(), jdk.clone()));
+        }
         let hash = hash_inputs(&inputs);
         if self.is_current(tag, &hash) {
             return Ok(tag.to_string());
@@ -305,10 +329,7 @@ impl Builder<'_> {
         self.docker.build(&Build {
             context: ctx.dir.clone(),
             tag: tag.to_string(),
-            build_args: vec![
-                ("BASE".to_string(), parent.to_string()),
-                ("CH_USER".to_string(), self.identity.user.clone()),
-            ],
+            build_args,
             labels: Self::labels(&hash),
             ..Default::default()
         })?;
@@ -664,8 +685,39 @@ mod tests {
             .map_or_default(|t| t.dockerfile);
         assert!(jvm.contains(&format!("/usr/local/lib/claude_here/ca-jvm.sh {crt}")));
         let import = jvm.find("ca-jvm.sh").unwrap_or(0);
-        let graalvm = jvm.find("JAVA_HOME=/opt/graalvm").unwrap_or(usize::MAX);
-        assert!(graalvm < import, "the import needs the JDK");
+        let jdk = jvm.find("JAVA_HOME=/opt/jdk").unwrap_or(usize::MAX);
+        assert!(jdk < import, "the import needs the JDK");
+        assert!(CA_JVM.contains("/opt/jdk/bin/keytool"));
+    }
+
+    /// Every offered JDK has a pinned Temurin release with its sha256 for
+    /// both architectures, and nothing else is offered.
+    #[test]
+    fn the_jvm_layer_pins_every_offered_jdk() {
+        let jvm = crate::toolchain::TOOLCHAINS
+            .iter()
+            .find(|t| t.name == "jvm")
+            .map_or_default(|t| t.dockerfile);
+        assert!(jvm.contains(&format!("ARG JDK={}", Jdk::default())));
+        assert!(jvm.contains("sha256sum -c -"));
+        let pins: Vec<&str> = jvm
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains(") rel="))
+            .collect();
+        assert_eq!(pins.len(), crate::config::JDKS.len() * 2, "{pins:?}");
+        for major in crate::config::JDKS {
+            for arch in ["amd64", "arm64"] {
+                let pin = pins
+                    .iter()
+                    .find(|l| l.starts_with(&format!("{major}-{arch})")))
+                    .unwrap_or(&"");
+                assert!(pin.contains(&format!("rel={major}.")), "{major}-{arch}");
+                let sum = pin.split("sum=").nth(1).unwrap_or("");
+                let sum = sum.split(' ').next().unwrap_or("");
+                assert_eq!(sum.len(), 64, "{major}-{arch}: {sum}");
+            }
+        }
     }
 
     #[test]
@@ -1044,6 +1096,7 @@ mod tests {
                     claude_version: "2.1.311".into(),
                 },
                 toolchains: crate::toolchain::resolve(&toolchains)?,
+                jdk: Jdk::default(),
                 policy,
                 ca: None,
             })
@@ -1079,6 +1132,32 @@ mod tests {
             };
             builder(&e, &["node"], force)?.ensure(None, e.project.path())?;
             assert_eq!(e.fake.built().len(), 6);
+            Ok(())
+        }
+
+        #[test]
+        fn each_jdk_is_a_jvm_layer_of_its_own() -> Result<()> {
+            let e = env()?;
+            let default = builder(&e, &["android"], BuildPolicy::default())?;
+            default.ensure(None, e.project.path())?;
+            let mut b = builder(&e, &["android"], BuildPolicy::default())?;
+            b.jdk = Jdk::try_from(25).map_err(anyhow::Error::msg)?;
+            let tag = b.ensure(None, e.project.path())?;
+            assert!(
+                tag.starts_with("claude_here:base-u1000-jvm25-android"),
+                "{tag}"
+            );
+            let calls = e.fake.calls();
+            let build = |t: &str| {
+                calls
+                    .iter()
+                    .find(|c| c.starts_with(&format!("build -t {t} ")))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            assert!(build("claude_here:base-u1000-jvm").contains("JDK=21"));
+            assert!(build("claude_here:base-u1000-jvm25").contains("JDK=25"));
+            assert!(!build("claude_here:base-u1000-jvm25-android").contains("JDK="));
             Ok(())
         }
 

@@ -200,6 +200,7 @@ fn run_subcommand(paths: &HostPaths, command: Command) -> Result<()> {
                 paths,
                 ConfigFile {
                     toolchains: tc.names(),
+                    jdk: tc.jdk,
                     ..Default::default()
                 },
             )?;
