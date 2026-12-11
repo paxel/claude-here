@@ -40,6 +40,9 @@ pub struct HostFacts {
     /// The host's global git ignore file (`$XDG_CONFIG_HOME/git/ignore`).
     pub gitignore: Option<PathBuf>,
     pub ssh_auth_sock: Option<PathBuf>,
+    /// `SSH_AUTH_SOCK` when it is set but names no file, so the `--ssh` note
+    /// can say so instead of "not set".
+    pub ssh_auth_sock_missing: Option<PathBuf>,
     pub known_hosts: Option<PathBuf>,
     /// Token from `gh auth token` on the host (keyring-backed logins keep it
     /// out of `hosts.yml`); only gathered when `gh` is requested in `full` mode.
@@ -138,9 +141,11 @@ impl HostFacts {
         let cwd = std::env::current_dir().context("reading current directory")?;
         let (uid, gid) = process_ids()?;
         let exists = |p: PathBuf| p.exists().then_some(p);
-        let ssh_auth_sock = std::env::var_os("SSH_AUTH_SOCK")
-            .map(PathBuf::from)
-            .filter(|p| p.exists());
+        let (ssh_auth_sock, ssh_auth_sock_missing) =
+            match std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from) {
+                Some(p) if p.exists() => (Some(p), None),
+                other => (None, other),
+            };
         let empty_file = paths.config_dir.join("empty");
         let conversation = crate::state::has_project_conversation(
             paths,
@@ -158,6 +163,7 @@ impl HostFacts {
                     .join("ignore"),
             ),
             ssh_auth_sock,
+            ssh_auth_sock_missing,
             known_hosts: exists(paths.home.join(".ssh").join("known_hosts")),
             gh_token: (cfg.gh && cfg.git_mode == GitMode::Full)
                 .then(host_gh_token)
@@ -1124,6 +1130,11 @@ fn add_ssh_gh(
                 mounts.push(Mount::ro(kh, chome.join(".ssh").join("known_hosts")));
             }
             ssh = true;
+        } else if let Some(missing) = &facts.ssh_auth_sock_missing {
+            warnings.push(format!(
+                "--ssh requested but SSH_AUTH_SOCK points to {}, which does not exist; skipped",
+                missing.display()
+            ));
         } else {
             warnings.push("--ssh requested but SSH_AUTH_SOCK is not set; skipped".into());
         }
@@ -1687,6 +1698,7 @@ mod tests {
             gitconfig: Some("/home/axel/.gitconfig".into()),
             gitignore: Some("/home/axel/.config/git/ignore".into()),
             ssh_auth_sock: Some("/run/user/1000/ssh".into()),
+            ssh_auth_sock_missing: None,
             known_hosts: Some("/home/axel/.ssh/known_hosts".into()),
             gh_token: Some("gho_test".into()),
             token_file: Some("/home/axel/.config/claude_here/token".into()),
@@ -2310,6 +2322,42 @@ mod tests {
             "token must never be on the command line"
         );
         assert!(a.info.ssh && a.info.gh);
+        Ok(())
+    }
+
+    #[test]
+    fn a_skipped_ssh_says_whether_the_socket_is_unset_or_missing() -> Result<()> {
+        let c = cfg(ConfigFile {
+            git_mode: Some(GitMode::Full),
+            ssh: Some(true),
+            ..Default::default()
+        });
+        let unset = HostFacts {
+            ssh_auth_sock: None,
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &unset, &git(), &req())?;
+        assert!(!a.info.ssh);
+        assert!(
+            a.warnings
+                .iter()
+                .any(|w| w == "--ssh requested but SSH_AUTH_SOCK is not set; skipped"),
+            "{:?}",
+            a.warnings
+        );
+        let missing = HostFacts {
+            ssh_auth_sock: None,
+            ssh_auth_sock_missing: Some("/tmp/gone/agent.1".into()),
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &missing, &git(), &req())?;
+        assert!(!a.info.ssh);
+        assert!(
+            a.warnings.iter().any(|w| w
+                == "--ssh requested but SSH_AUTH_SOCK points to /tmp/gone/agent.1, which does not exist; skipped"),
+            "{:?}",
+            a.warnings
+        );
         Ok(())
     }
 
