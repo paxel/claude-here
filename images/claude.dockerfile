@@ -7,6 +7,8 @@
 # The binary is downloaded the way Claude's own install.sh does it, without
 # piping that script into a shell: the release manifest names the sha256 of
 # each platform's binary, and the binary must match it before it runs.
+# `claude install` downloads the native build again with a 10 second timeout of
+# its own, so a slow network gets three tries.
 ARG BASE=claude_here:base
 FROM ${BASE}
 ARG CH_USER=ni
@@ -28,7 +30,13 @@ RUN set -eu \
  && get -o /tmp/claude-download "${base}/${version}/${platform}/claude" \
  && echo "${sum}  /tmp/claude-download" | sha256sum -c - \
  && chmod +x /tmp/claude-download \
- && /tmp/claude-download install "${version}" \
+ && tries=0 \
+ && until /tmp/claude-download install "${version}"; do \
+      tries=$((tries + 1)); \
+      [ "${tries}" -lt 3 ] || exit 1; \
+      echo "claude: install failed, try $((tries + 1)) of 3" >&2; \
+      sleep 5; \
+    done \
  && rm -f /tmp/claude-download \
  && "/home/${CH_USER}/.local/bin/claude" --version
 USER root
