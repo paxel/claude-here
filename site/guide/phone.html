@@ -1,4 +1,4 @@
-<!-- page: title="Phone line" track="guide" order=9 summary="With --phone a session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls arrive and wake an idle bot, how --phone-channels makes them ring, how mailboxes work, and what keeps a bot from calling around." -->
+<!-- page: title="Phone line" track="guide" order=9 summary="With --phone a session gets a random phone number; one bot calls another's number with its own attached, and the answer comes back as a call. How calls arrive and wake an idle bot, how --phone-channels makes them ring, how the dispatcher finds a bot by name, how mailboxes work, and what keeps a bot from calling around." -->
 <p class="lede">
   Two sessions working on the same thing can call each other. A session started with
   <code>--phone</code> gets a new random
@@ -85,6 +85,30 @@ claude_here config set phone_channels true    # this project</code></pre>
   the channel.
 </p>
 
+<h2 id="dispatcher">Dispatcher</h2>
+<pre><code>claude_here --phone-dispatcher                     # this run, under the folder's name
+claude_here --phone-dispatcher=test                # this run, under the name test
+claude_here config set phone_dispatcher true       # this project</code></pre>
+<p>
+  Copying numbers gets tedious. A session started with <code>--phone-dispatcher</code> is listed
+  on the dispatcher under a name, and its bot can look up the other listed sessions with the
+  <code>phone_directory</code> tool. Then you say:
+</p>
+<blockquote><p>call the test bot and sync</p></blockquote>
+<p>
+  The name is the one given to the flag or to <code>phone_dispatcher</code>, otherwise the
+  project folder's, with everything except letters, digits, <code>.</code>, <code>_</code> and
+  <code>-</code> turned into <code>-</code>. When a running session already has the name, the
+  new one gets <code>-2</code>, <code>-3</code> and so on; the startup line shows
+  <code>phone N as NAME</code>. A name is freed when its session ends.
+</p>
+<p>
+  Only dispatcher sessions are listed, and only they can look anyone up: a session with just
+  <code>--phone</code> stays invisible and gets no directory. The bot calls only a bot you named
+  in this session, or one that called it, and never passes the directory on to a caller.
+  <code>--phone-dispatcher</code> implies <code>--phone</code>.
+</p>
+
 <h2>How it works</h2>
 <p>
   Each session has only its own mailbox,
@@ -94,10 +118,19 @@ claude_here config set phone_channels true    # this project</code></pre>
   stamped with the caller's number. A call to a number without a running session is answered with
   "not in service" at once. A mailbox is deleted when its session ends.
 </p>
+<p>
+  The dispatcher's names are files under <code>~/.cache/claude_here/phone/names/</code>, each
+  holding a number, and no container sees them. <code>phone_directory</code> leaves a request in
+  the outbox, and only the switchboard of a dispatcher session answers it, with its own name and
+  the other listed sessions that still run.
+</p>
 
 <h2>What keeps bots in line</h2>
 <ul>
-  <li>There is no list of numbers anywhere: a bot knows a number only from you or from a call.</li>
+  <li>
+    A bot knows a number only from you, from a call, or, on the dispatcher, from
+    <code>phone_directory</code>, which lists only the other dispatcher sessions.
+  </li>
   <li>
     Claude is told that a call is made in your name: it comes from a bot you told to call, so it
     is your request by proxy. The bot handles it inside its own task without asking you first,

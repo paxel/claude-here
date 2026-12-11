@@ -305,6 +305,9 @@ pub struct RunRequest {
     pub phone: String,
     /// Ring the line through a Claude Code channel (`phone_channels`).
     pub phone_channels: bool,
+    /// The name this session got on the phone dispatcher; empty when it is not
+    /// listed (here-1057).
+    pub phone_name: String,
     /// The secrets sidecar of this session (`secrets = "proxy"`).
     pub proxy: Option<ProxyPlan>,
 }
@@ -630,7 +633,7 @@ pub fn assemble(
 
     let net_capture = add_net_capture(cfg, paths, req, &mut mounts, &mut warnings);
 
-    add_bundled_mounts(paths, facts, req, &chome, &mut mounts, &mut env);
+    add_bundled_mounts(cfg, paths, facts, req, &chome, &mut mounts, &mut env);
     add_extra_mounts(cfg, paths, &rw, &mut mounts);
     add_cache_mounts(
         cfg,
@@ -785,6 +788,7 @@ fn session_info(
         ssh,
         gh,
         phone: req.phone.clone(),
+        phone_dispatcher: cfg.phone_dispatcher && !req.phone.is_empty(),
         secrets: cfg.secrets,
     }
 }
@@ -895,6 +899,7 @@ fn env_files(token_file: PathBuf, gh_file: Option<PathBuf>) -> Vec<PathBuf> {
 /// The generated plugin (skills + language servers) and the read-only view of
 /// this project's earlier network summaries.
 fn add_bundled_mounts(
+    cfg: &Config,
     paths: &HostPaths,
     facts: &HostFacts,
     req: &RunRequest,
@@ -909,6 +914,9 @@ fn add_bundled_mounts(
         mounts.push(Mount::rw(mailbox.join("inbox"), crate::phone::INBOX));
         mounts.push(Mount::rw(mailbox.join("outbox"), crate::phone::OUTBOX));
         env.push(("CLAUDE_HERE_PHONE".to_string(), req.phone.clone()));
+        if cfg.phone_dispatcher {
+            env.push(("CLAUDE_HERE_PHONE_DIRECTORY".to_string(), "1".to_string()));
+        }
     }
     let plugin = chome.join(crate::plugin::CONTAINER_DIR);
     mounts.push(Mount::ro(paths.plugin_dir(), &plugin));
@@ -1480,12 +1488,54 @@ fn print_banner(
         if yolo { " | YOLO" } else { "" },
         if req.phone.is_empty() {
             String::new()
-        } else if rings(req, assembled.spec.tty) {
-            format!(" | phone {} (rings)", req.phone)
         } else {
-            format!(" | phone {}", req.phone)
+            format!(
+                " | phone {}{}{}",
+                req.phone,
+                if req.phone_name.is_empty() {
+                    String::new()
+                } else {
+                    format!(" as {}", req.phone_name)
+                },
+                if rings(req, assembled.spec.tty) {
+                    " (rings)"
+                } else {
+                    ""
+                }
+            )
         }
     );
+}
+
+/// Open the line of `number` and, on the dispatcher, claim its name: the one
+/// asked for or the project folder's. Returns the name, empty off the
+/// dispatcher. A failed claim closes the line again.
+fn open_phone(cfg: &Config, root: &Path, cwd: &Path, number: &str) -> Result<String> {
+    crate::phone::open_line(root, number)?;
+    if !cfg.phone_dispatcher {
+        return Ok(String::new());
+    }
+    let wanted = cfg.phone_name.clone().unwrap_or_else(|| {
+        crate::phone::default_name(
+            &cwd.file_name()
+                .map_or_default(|n| n.to_string_lossy().into_owned()),
+        )
+    });
+    crate::phone::claim_name(root, &wanted, number).inspect_err(|_| {
+        crate::phone::close_line(root, number);
+    })
+}
+
+/// The switchboard of a session with a line, on the dispatcher under its
+/// name when it got one.
+fn start_switchboard(root: &Path, req: &RunRequest) -> Option<crate::phone::Switchboard> {
+    (!req.phone.is_empty()).then(|| {
+        crate::phone::Switchboard::start(
+            root.to_path_buf(),
+            req.phone.clone(),
+            (!req.phone_name.is_empty()).then(|| req.phone_name.clone()),
+        )
+    })
 }
 
 /// Full run: build images, assemble, execute. Returns the container exit code.
@@ -1531,6 +1581,7 @@ pub fn execute(
             String::new()
         },
         phone_channels: cfg.phone_channels,
+        phone_name: String::new(),
         proxy: None,
     };
     let proxy = if cfg.secrets == Secrets::Proxy {
@@ -1551,7 +1602,7 @@ pub fn execute(
     )?;
     let phone_root = paths.phone_root();
     if !req.phone.is_empty() {
-        crate::phone::open_line(&phone_root, &req.phone)?;
+        req.phone_name = open_phone(cfg, &phone_root, &facts.cwd, &req.phone)?;
     }
     let tmp_dir = session_tmp_dir(paths, &req.session_id);
     req.mcp = prepare_host_dirs(
@@ -1580,8 +1631,7 @@ pub fn execute(
     {
         crate::init::write_env_file(&gh_file, "GH_TOKEN", token)?;
     }
-    let switchboard = (!req.phone.is_empty())
-        .then(|| crate::phone::Switchboard::start(phone_root.clone(), req.phone.clone()));
+    let switchboard = start_switchboard(&phone_root, &req);
     let code = docker.run_inherit(&assembled.spec.to_args());
     if let Some(switchboard) = switchboard {
         switchboard.stop();
@@ -1729,6 +1779,7 @@ mod tests {
             mcp: vec![],
             phone: "987-223323-2323".into(),
             phone_channels: false,
+            phone_name: String::new(),
             proxy: None,
         }
     }
@@ -2037,6 +2088,61 @@ mod tests {
             p.config_file
                 .ends_with("secrets/20260919-120000-abcd/proxy.json")
         );
+        Ok(())
+    }
+
+    /// A dispatcher session gets the directory tool and says so in its info;
+    /// its name is claimed when the line opens, the folder's by default, and
+    /// a bad name closes the line again.
+    #[test]
+    fn a_dispatcher_session_is_listed_under_its_name() -> Result<()> {
+        let plain = assemble(
+            &cfg(ConfigFile::default()),
+            &paths(),
+            &facts(),
+            &git(),
+            &req(),
+        )?;
+        assert!(
+            !plain
+                .spec
+                .to_args()
+                .join(" ")
+                .contains("CLAUDE_HERE_PHONE_DIRECTORY")
+        );
+        assert!(!plain.info.phone_dispatcher);
+        let on = cfg(ConfigFile {
+            phone_dispatcher: Some(crate::config::PhoneDispatcher::On(true)),
+            ..ConfigFile::default()
+        });
+        let a = assemble(&on, &paths(), &facts(), &git(), &req())?;
+        assert!(
+            a.spec
+                .to_args()
+                .join(" ")
+                .contains("-e CLAUDE_HERE_PHONE_DIRECTORY=1")
+        );
+        assert!(a.info.phone_dispatcher);
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("phone");
+        let cwd = Path::new("/home/ni/my project");
+        assert_eq!(
+            open_phone(&on, &root, cwd, "111-111111-1111")?,
+            "my-project"
+        );
+        assert_eq!(
+            open_phone(&on, &root, cwd, "222-222222-2222")?,
+            "my-project-2"
+        );
+        let off = cfg(ConfigFile::default());
+        assert_eq!(open_phone(&off, &root, cwd, "333-333333-3333")?, "");
+        let bad = cfg(ConfigFile {
+            phone_dispatcher: Some(crate::config::PhoneDispatcher::Named("../x".into())),
+            ..ConfigFile::default()
+        });
+        assert!(open_phone(&bad, &root, cwd, "444-444444-4444").is_err());
+        assert!(!root.join("444-444444-4444").exists());
         Ok(())
     }
 
