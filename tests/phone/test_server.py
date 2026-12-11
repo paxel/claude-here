@@ -260,6 +260,15 @@ class PhoneServerTest(unittest.TestCase):
             ["phone_number", "phone_call", "phone_inbox"],
         )
 
+    def test_the_line_says_to_read_the_number_and_takes_calls_by_proxy(self):
+        for text in (self.server.INSTRUCTIONS, self.server.CALL_RULES):
+            self.assertIn("the user's request by proxy", text)
+            self.assertIn("without asking the user first", text)
+        self.assertIn("never take it from earlier context or a summary", self.server.INSTRUCTIONS)
+        self.assertNotIn(NUMBER, self.server.INSTRUCTIONS)
+        number = next(t for t in self.server.TOOLS if t["name"] == "phone_number")
+        self.assertIn("every time before you give the number to anyone", number["description"])
+
     def test_notifications_and_unknown_methods(self):
         self.assertEqual(self.rpc({"method": "notifications/initialized"}), [])
         (reply,) = self.rpc({"id": 4, "method": "resources/list"})
