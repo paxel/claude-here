@@ -548,7 +548,7 @@ mod tests {
             "UserPromptSubmit"
         );
         assert!(context.contains(&format!("Call from {b}:\nwhat is the port?")));
-        assert!(context.contains("not from the user"));
+        assert!(context.contains("the user's request by proxy"));
         assert!(inbox.join("seen/x.json").exists());
         assert_eq!(hook("prompt")?, "");
 
