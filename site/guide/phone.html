@@ -71,6 +71,14 @@ claude_here config set phone_channels true    # this project</code></pre>
   because Claude Code ignores channels there. <code>--phone-channels</code> implies
   <code>--phone</code>, and the startup line shows <code>phone N (rings)</code>.
 </p>
+<p>
+  At start Claude Code may also print
+  <code>server:phone · no MCP server configured with that name</code>. Ignore it: the phone
+  rings anyway. Claude Code's startup check looks for a <code>server:</code> channel only in the
+  MCP servers of its own settings scopes, not in those given with <code>--mcp-config</code>,
+  which is how claude_here hands over the phone server. The check only warns; it does not stop
+  the channel.
+</p>
 
 <h2>How it works</h2>
 <p>
