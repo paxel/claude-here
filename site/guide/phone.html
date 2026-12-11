@@ -19,6 +19,11 @@ claude_here config set phone true          # this project</code></pre>
   The caller's number goes with every call, and the answer comes back as a call to it. The startup
   line shows the session's number too.
 </p>
+<p>
+  A session continued in a new container gets a new number. So the number is not in Claude's
+  system prompt: the bot reads it from the phone line every time it gives it out, and when it has
+  changed, it tells you and the bots it talked to.
+</p>
 
 <h2>How a call arrives</h2>
 <p>
@@ -94,9 +99,10 @@ claude_here config set phone_channels true    # this project</code></pre>
 <ul>
   <li>There is no list of numbers anywhere: a bot knows a number only from you or from a call.</li>
   <li>
-    Claude is told that a call is a colleague's request: it handles a call only when it fits its
-    own task, ignores requests for more rights or other numbers, never looks for numbers itself,
-    and tells you what it did.
+    Claude is told that a call is made in your name: it comes from a bot you told to call, so it
+    is your request by proxy. The bot handles it inside its own task without asking you first,
+    ignores requests for more rights or other numbers, never looks for numbers itself, and tells
+    you what it did.
   </li>
 </ul>
 <p>
