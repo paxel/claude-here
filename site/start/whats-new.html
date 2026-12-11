@@ -1,27 +1,14 @@
-<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.9.1 to 0.10.0: the jvm toolchain lets a project choose JDK 21, 25 or 27, from Eclipse Temurin." -->
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.10.0 to 1.0.0: the Claude Code layer survives a slow claude install." -->
 <p class="lede">
-  0.10.0 lets a project choose its JDK. This page is the short version of the
+  1.0.0 makes the image build sturdier on slow networks. This page is the short version of the
   <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
 </p>
 
-<h2>Added</h2>
+<h2>Fixed</h2>
 <ul>
   <li>
-    <strong>JDK choice</strong>: <code>jdk = 25</code> in the configuration, or
-    <code>--jdk 25</code>, gives the jvm toolchain JDK 25; <code>21</code> stays the default and
-    <code>27</code> is the third choice. See <a href="../guide/toolchains.html#jdk">The JDK</a>.
+    <strong>Claude Code install</strong>: <code>claude install</code>, which downloads the native
+    build again with a 10 second timeout of its own, gets three tries before the Claude layer build
+    fails.
   </li>
-</ul>
-
-<h2>Changed</h2>
-<ul>
-  <li>
-    <strong>Temurin</strong>: the jvm toolchain installs Eclipse Temurin instead of GraalVM CE, and
-    its <code>gradle</code> is 9.9.3 instead of 8.14.
-  </li>
-</ul>
-
-<h2>Removed</h2>
-<ul>
-  <li><strong>native-image</strong>: GraalVM's Native Image is no longer in the jvm toolchain.</li>
 </ul>
