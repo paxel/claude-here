@@ -46,7 +46,7 @@
   <li><strong>MCP</strong>: the granted servers, when there are any.</li>
   <li><strong>Network</strong>: under <code>allowlist</code>, to report a refused host rather than look for another route; when recording, that traffic is recorded.</li>
   <li><strong>Secrets</strong>: under <code>proxy</code>, that the tokens are placeholders and must not be read or routed around.</li>
-  <li><strong>Phone</strong>: the session's number and the rules for calls; see <a href="../guide/phone.html">Phone line</a>.</li>
+  <li><strong>Phone</strong>: that the session has a line, to read its number from <code>phone_number</code> every time, and the rules for calls, which come from you by proxy; see <a href="../guide/phone.html">Phone line</a>.</li>
   <li><strong>Docker toolchain</strong>: what nested containers can reach and what is relaxed for them.</li>
 </ul>
 <p>The text lives in <code>src/session.rs</code> (<code>SessionInfo::system_prompt</code>).</p>
