@@ -602,6 +602,60 @@ mod tests {
         }
     }
 
+    /// Runs the Claude layer's install loop against a fake binary that fails
+    /// `failures` times before it succeeds; returns the exit code and stderr.
+    fn run_install_loop(failures: u32) -> Result<(i32, String)> {
+        let start = DOCKERFILE_CLAUDE.find(" && tries=0").unwrap_or(0);
+        let end = DOCKERFILE_CLAUDE
+            .find(" && rm -f /tmp/claude-download")
+            .unwrap_or(0);
+        let lines: String = DOCKERFILE_CLAUDE
+            .get(start..end)
+            .unwrap_or_default()
+            .trim_end()
+            .trim_end_matches('\\')
+            .to_string();
+        let dir = tempfile::tempdir()?;
+        let fake = dir.path().join("claude-download");
+        let count = dir.path().join("count");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nn=$(cat {c} 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {c}\n[ $n -gt {failures} ]\n",
+                c = count.display()
+            ),
+        )?;
+        fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        let script = format!(
+            "set -eu\nsleep() {{ :; }}\nversion=1\ntrue{}",
+            lines.replace("/tmp/claude-download", &fake.display().to_string())
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ))
+    }
+
+    /// `claude install` downloads again with its own 10 second timeout; a
+    /// slow network gets three tries before the layer build fails.
+    #[test]
+    fn claude_install_is_tried_three_times() -> Result<()> {
+        assert_eq!(run_install_loop(0)?, (0, String::new()));
+        let (code, err) = run_install_loop(2)?;
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            err.contains("try 2 of 3") && err.contains("try 3 of 3"),
+            "{err}"
+        );
+        let (code, err) = run_install_loop(3)?;
+        assert_eq!(code, 1, "{err}");
+        Ok(())
+    }
+
     /// Claude Code lives in its own last layer, so a new release rebuilds
     /// that layer alone and never the base below it.
     #[test]

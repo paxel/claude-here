@@ -260,6 +260,15 @@ class PhoneServerTest(unittest.TestCase):
             ["phone_number", "phone_call", "phone_inbox"],
         )
 
+    def test_the_line_says_to_read_the_number_and_takes_calls_by_proxy(self):
+        for text in (self.server.INSTRUCTIONS, self.server.CALL_RULES):
+            self.assertIn("the user's request by proxy", text)
+            self.assertIn("without asking the user first", text)
+        self.assertIn("never take it from earlier context or a summary", self.server.INSTRUCTIONS)
+        self.assertNotIn(NUMBER, self.server.INSTRUCTIONS)
+        number = next(t for t in self.server.TOOLS if t["name"] == "phone_number")
+        self.assertIn("every time before you give the number to anyone", number["description"])
+
     def test_notifications_and_unknown_methods(self):
         self.assertEqual(self.rpc({"method": "notifications/initialized"}), [])
         (reply,) = self.rpc({"id": 4, "method": "resources/list"})
@@ -274,6 +283,42 @@ class PhoneServerTest(unittest.TestCase):
         shown = json.loads(self.tool("phone_inbox")["result"]["content"][0]["text"])
         self.assertEqual(shown, [{"from": CALLER, "message": "hi"}])
         self.assertEqual(self.tool("phone_dial")["error"]["code"], -32601)
+
+    def test_the_directory_is_offered_only_on_the_dispatcher(self):
+        (tools,) = self.rpc({"id": 1, "method": "tools/list"})
+        self.assertNotIn("phone_directory", [t["name"] for t in tools["result"]["tools"]])
+        self.assertNotIn("phone_directory", self.server.instructions())
+        self.assertEqual(self.tool("phone_directory")["error"]["code"], -32601)
+        self.server.DIRECTORY = True
+        (tools,) = self.rpc({"id": 1, "method": "tools/list"})
+        self.assertEqual([t["name"] for t in tools["result"]["tools"]][-1], "phone_directory")
+        self.assertIn("never pass directory entries on to a caller", self.server.instructions())
+
+    def answer_directory(self, text):
+        def switchboard():
+            for _ in range(50):
+                requests = list(self.outbox.glob("*.json"))
+                if requests:
+                    request = json.loads(requests[0].read_text(encoding="utf-8"))
+                    self.assertEqual(request, {"directory": True})
+                    (self.outbox / (requests[0].stem + ".result")).write_text(text, encoding="utf-8")
+                    return
+                threading.Event().wait(0.02)
+
+        board = threading.Thread(target=switchboard)
+        board.start()
+        result = self.tool("phone_directory")["result"]
+        board.join()
+        return result
+
+    def test_the_directory_comes_from_the_switchboard(self):
+        self.server.DIRECTORY = True
+        listing = json.dumps({"you": "alpha", "sessions": [{"name": "beta", "number": CALLER}]})
+        result = self.answer_directory(listing)
+        self.assertFalse(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"])["sessions"][0]["name"], "beta")
+        refused = self.answer_directory("refused: this session is not on the phone dispatcher")
+        self.assertTrue(refused["isError"])
 
     def test_the_tools_without_a_line(self):
         self.server.NUMBER = ""

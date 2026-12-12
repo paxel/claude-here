@@ -40,6 +40,9 @@ pub struct HostFacts {
     /// The host's global git ignore file (`$XDG_CONFIG_HOME/git/ignore`).
     pub gitignore: Option<PathBuf>,
     pub ssh_auth_sock: Option<PathBuf>,
+    /// `SSH_AUTH_SOCK` when it is set but names no file, so the `--ssh` note
+    /// can say so instead of "not set".
+    pub ssh_auth_sock_missing: Option<PathBuf>,
     pub known_hosts: Option<PathBuf>,
     /// Token from `gh auth token` on the host (keyring-backed logins keep it
     /// out of `hosts.yml`); only gathered when `gh` is requested in `full` mode.
@@ -138,9 +141,11 @@ impl HostFacts {
         let cwd = std::env::current_dir().context("reading current directory")?;
         let (uid, gid) = process_ids()?;
         let exists = |p: PathBuf| p.exists().then_some(p);
-        let ssh_auth_sock = std::env::var_os("SSH_AUTH_SOCK")
-            .map(PathBuf::from)
-            .filter(|p| p.exists());
+        let (ssh_auth_sock, ssh_auth_sock_missing) =
+            match std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from) {
+                Some(p) if p.exists() => (Some(p), None),
+                other => (None, other),
+            };
         let empty_file = paths.config_dir.join("empty");
         let conversation = crate::state::has_project_conversation(
             paths,
@@ -158,6 +163,7 @@ impl HostFacts {
                     .join("ignore"),
             ),
             ssh_auth_sock,
+            ssh_auth_sock_missing,
             known_hosts: exists(paths.home.join(".ssh").join("known_hosts")),
             gh_token: (cfg.gh && cfg.git_mode == GitMode::Full)
                 .then(host_gh_token)
@@ -299,6 +305,9 @@ pub struct RunRequest {
     pub phone: String,
     /// Ring the line through a Claude Code channel (`phone_channels`).
     pub phone_channels: bool,
+    /// The name this session got on the phone dispatcher; empty when it is not
+    /// listed (here-1057).
+    pub phone_name: String,
     /// The secrets sidecar of this session (`secrets = "proxy"`).
     pub proxy: Option<ProxyPlan>,
 }
@@ -624,7 +633,7 @@ pub fn assemble(
 
     let net_capture = add_net_capture(cfg, paths, req, &mut mounts, &mut warnings);
 
-    add_bundled_mounts(paths, facts, req, &chome, &mut mounts, &mut env);
+    add_bundled_mounts(cfg, paths, facts, req, &chome, &mut mounts, &mut env);
     add_extra_mounts(cfg, paths, &rw, &mut mounts);
     add_cache_mounts(
         cfg,
@@ -779,6 +788,7 @@ fn session_info(
         ssh,
         gh,
         phone: req.phone.clone(),
+        phone_dispatcher: cfg.phone_dispatcher && !req.phone.is_empty(),
         secrets: cfg.secrets,
     }
 }
@@ -889,6 +899,7 @@ fn env_files(token_file: PathBuf, gh_file: Option<PathBuf>) -> Vec<PathBuf> {
 /// The generated plugin (skills + language servers) and the read-only view of
 /// this project's earlier network summaries.
 fn add_bundled_mounts(
+    cfg: &Config,
     paths: &HostPaths,
     facts: &HostFacts,
     req: &RunRequest,
@@ -903,6 +914,9 @@ fn add_bundled_mounts(
         mounts.push(Mount::rw(mailbox.join("inbox"), crate::phone::INBOX));
         mounts.push(Mount::rw(mailbox.join("outbox"), crate::phone::OUTBOX));
         env.push(("CLAUDE_HERE_PHONE".to_string(), req.phone.clone()));
+        if cfg.phone_dispatcher {
+            env.push(("CLAUDE_HERE_PHONE_DIRECTORY".to_string(), "1".to_string()));
+        }
     }
     let plugin = chome.join(crate::plugin::CONTAINER_DIR);
     mounts.push(Mount::ro(paths.plugin_dir(), &plugin));
@@ -1124,6 +1138,11 @@ fn add_ssh_gh(
                 mounts.push(Mount::ro(kh, chome.join(".ssh").join("known_hosts")));
             }
             ssh = true;
+        } else if let Some(missing) = &facts.ssh_auth_sock_missing {
+            warnings.push(format!(
+                "--ssh requested but SSH_AUTH_SOCK points to {}, which does not exist; skipped",
+                missing.display()
+            ));
         } else {
             warnings.push("--ssh requested but SSH_AUTH_SOCK is not set; skipped".into());
         }
@@ -1469,12 +1488,54 @@ fn print_banner(
         if yolo { " | YOLO" } else { "" },
         if req.phone.is_empty() {
             String::new()
-        } else if rings(req, assembled.spec.tty) {
-            format!(" | phone {} (rings)", req.phone)
         } else {
-            format!(" | phone {}", req.phone)
+            format!(
+                " | phone {}{}{}",
+                req.phone,
+                if req.phone_name.is_empty() {
+                    String::new()
+                } else {
+                    format!(" as {}", req.phone_name)
+                },
+                if rings(req, assembled.spec.tty) {
+                    " (rings)"
+                } else {
+                    ""
+                }
+            )
         }
     );
+}
+
+/// Open the line of `number` and, on the dispatcher, claim its name: the one
+/// asked for or the project folder's. Returns the name, empty off the
+/// dispatcher. A failed claim closes the line again.
+fn open_phone(cfg: &Config, root: &Path, cwd: &Path, number: &str) -> Result<String> {
+    crate::phone::open_line(root, number)?;
+    if !cfg.phone_dispatcher {
+        return Ok(String::new());
+    }
+    let wanted = cfg.phone_name.clone().unwrap_or_else(|| {
+        crate::phone::default_name(
+            &cwd.file_name()
+                .map_or_default(|n| n.to_string_lossy().into_owned()),
+        )
+    });
+    crate::phone::claim_name(root, &wanted, number).inspect_err(|_| {
+        crate::phone::close_line(root, number);
+    })
+}
+
+/// The switchboard of a session with a line, on the dispatcher under its
+/// name when it got one.
+fn start_switchboard(root: &Path, req: &RunRequest) -> Option<crate::phone::Switchboard> {
+    (!req.phone.is_empty()).then(|| {
+        crate::phone::Switchboard::start(
+            root.to_path_buf(),
+            req.phone.clone(),
+            (!req.phone_name.is_empty()).then(|| req.phone_name.clone()),
+        )
+    })
 }
 
 /// Full run: build images, assemble, execute. Returns the container exit code.
@@ -1520,6 +1581,7 @@ pub fn execute(
             String::new()
         },
         phone_channels: cfg.phone_channels,
+        phone_name: String::new(),
         proxy: None,
     };
     let proxy = if cfg.secrets == Secrets::Proxy {
@@ -1540,7 +1602,7 @@ pub fn execute(
     )?;
     let phone_root = paths.phone_root();
     if !req.phone.is_empty() {
-        crate::phone::open_line(&phone_root, &req.phone)?;
+        req.phone_name = open_phone(cfg, &phone_root, &facts.cwd, &req.phone)?;
     }
     let tmp_dir = session_tmp_dir(paths, &req.session_id);
     req.mcp = prepare_host_dirs(
@@ -1569,8 +1631,7 @@ pub fn execute(
     {
         crate::init::write_env_file(&gh_file, "GH_TOKEN", token)?;
     }
-    let switchboard = (!req.phone.is_empty())
-        .then(|| crate::phone::Switchboard::start(phone_root.clone(), req.phone.clone()));
+    let switchboard = start_switchboard(&phone_root, &req);
     let code = docker.run_inherit(&assembled.spec.to_args());
     if let Some(switchboard) = switchboard {
         switchboard.stop();
@@ -1687,6 +1748,7 @@ mod tests {
             gitconfig: Some("/home/axel/.gitconfig".into()),
             gitignore: Some("/home/axel/.config/git/ignore".into()),
             ssh_auth_sock: Some("/run/user/1000/ssh".into()),
+            ssh_auth_sock_missing: None,
             known_hosts: Some("/home/axel/.ssh/known_hosts".into()),
             gh_token: Some("gho_test".into()),
             token_file: Some("/home/axel/.config/claude_here/token".into()),
@@ -1717,6 +1779,7 @@ mod tests {
             mcp: vec![],
             phone: "987-223323-2323".into(),
             phone_channels: false,
+            phone_name: String::new(),
             proxy: None,
         }
     }
@@ -2028,6 +2091,61 @@ mod tests {
         Ok(())
     }
 
+    /// A dispatcher session gets the directory tool and says so in its info;
+    /// its name is claimed when the line opens, the folder's by default, and
+    /// a bad name closes the line again.
+    #[test]
+    fn a_dispatcher_session_is_listed_under_its_name() -> Result<()> {
+        let plain = assemble(
+            &cfg(ConfigFile::default()),
+            &paths(),
+            &facts(),
+            &git(),
+            &req(),
+        )?;
+        assert!(
+            !plain
+                .spec
+                .to_args()
+                .join(" ")
+                .contains("CLAUDE_HERE_PHONE_DIRECTORY")
+        );
+        assert!(!plain.info.phone_dispatcher);
+        let on = cfg(ConfigFile {
+            phone_dispatcher: Some(crate::config::PhoneDispatcher::On(true)),
+            ..ConfigFile::default()
+        });
+        let a = assemble(&on, &paths(), &facts(), &git(), &req())?;
+        assert!(
+            a.spec
+                .to_args()
+                .join(" ")
+                .contains("-e CLAUDE_HERE_PHONE_DIRECTORY=1")
+        );
+        assert!(a.info.phone_dispatcher);
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("phone");
+        let cwd = Path::new("/home/ni/my project");
+        assert_eq!(
+            open_phone(&on, &root, cwd, "111-111111-1111")?,
+            "my-project"
+        );
+        assert_eq!(
+            open_phone(&on, &root, cwd, "222-222222-2222")?,
+            "my-project-2"
+        );
+        let off = cfg(ConfigFile::default());
+        assert_eq!(open_phone(&off, &root, cwd, "333-333333-3333")?, "");
+        let bad = cfg(ConfigFile {
+            phone_dispatcher: Some(crate::config::PhoneDispatcher::Named("../x".into())),
+            ..ConfigFile::default()
+        });
+        assert!(open_phone(&bad, &root, cwd, "444-444444-4444").is_err());
+        assert!(!root.join("444-444444-4444").exists());
+        Ok(())
+    }
+
     /// Only this number's inbox and outbox reach the container, the number is
     /// in its environment and prompt, and the phone server is configured for
     /// this session only, without Claude Code's development channels.
@@ -2310,6 +2428,42 @@ mod tests {
             "token must never be on the command line"
         );
         assert!(a.info.ssh && a.info.gh);
+        Ok(())
+    }
+
+    #[test]
+    fn a_skipped_ssh_says_whether_the_socket_is_unset_or_missing() -> Result<()> {
+        let c = cfg(ConfigFile {
+            git_mode: Some(GitMode::Full),
+            ssh: Some(true),
+            ..Default::default()
+        });
+        let unset = HostFacts {
+            ssh_auth_sock: None,
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &unset, &git(), &req())?;
+        assert!(!a.info.ssh);
+        assert!(
+            a.warnings
+                .iter()
+                .any(|w| w == "--ssh requested but SSH_AUTH_SOCK is not set; skipped"),
+            "{:?}",
+            a.warnings
+        );
+        let missing = HostFacts {
+            ssh_auth_sock: None,
+            ssh_auth_sock_missing: Some("/tmp/gone/agent.1".into()),
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &missing, &git(), &req())?;
+        assert!(!a.info.ssh);
+        assert!(
+            a.warnings.iter().any(|w| w
+                == "--ssh requested but SSH_AUTH_SOCK points to /tmp/gone/agent.1, which does not exist; skipped"),
+            "{:?}",
+            a.warnings
+        );
         Ok(())
     }
 

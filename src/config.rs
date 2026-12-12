@@ -375,6 +375,15 @@ pub struct TlsFile {
     pub ca: Option<String>,
 }
 
+/// `phone_dispatcher`: `true` lists the session under the project folder's
+/// name, a string under that name, `false` not at all (here-1057).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PhoneDispatcher {
+    On(bool),
+    Named(String),
+}
+
 /// On-disk representation. Every field optional so layers can be merged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -399,6 +408,9 @@ pub struct ConfigFile {
     /// Ring the phone through a Claude Code channel: starts Claude Code with
     /// `--dangerously-load-development-channels server:phone`. Implies `phone`.
     pub phone_channels: Option<bool>,
+    /// List the session on the phone dispatcher and let it look up the
+    /// others. Implies `phone`.
+    pub phone_dispatcher: Option<PhoneDispatcher>,
     pub net_capture: Option<bool>,
     pub net_retention_days: Option<u32>,
     /// Check once a day whether a newer claude_here or Claude Code release
@@ -474,6 +486,7 @@ impl ConfigFile {
             gh,
             phone,
             phone_channels,
+            phone_dispatcher,
             net_capture,
             net_retention_days,
             update_check,
@@ -530,6 +543,10 @@ pub struct Config {
     /// A phone line: `phone`, or implied by `phone_channels`.
     pub phone: bool,
     pub phone_channels: bool,
+    /// On the phone dispatcher (`phone_dispatcher`); implies `phone`.
+    pub phone_dispatcher: bool,
+    /// The name asked for on the dispatcher; `None` means the project folder's.
+    pub phone_name: Option<String>,
     pub net_capture: bool,
     pub net_retention_days: u32,
     pub update_check: bool,
@@ -590,6 +607,11 @@ fn migrate_legacy(f: &ConfigFile) -> (Option<String>, Vec<String>, Vec<String>) 
 impl From<ConfigFile> for Config {
     fn from(f: ConfigFile) -> Self {
         let (image, toolchains, legacy_notes) = migrate_legacy(&f);
+        let (dispatcher, phone_name) = match &f.phone_dispatcher {
+            Some(PhoneDispatcher::On(on)) => (*on, None),
+            Some(PhoneDispatcher::Named(name)) => (true, Some(name.clone())),
+            None => (false, None),
+        };
         Self {
             image,
             user: f.user.unwrap_or_else(|| DEFAULT_USER.to_string()),
@@ -601,8 +623,10 @@ impl From<ConfigFile> for Config {
             secrets: f.secrets.unwrap_or_default(),
             ssh: f.ssh.unwrap_or(false),
             gh: f.gh.unwrap_or(false),
-            phone: f.phone.unwrap_or(false) || f.phone_channels.unwrap_or(false),
+            phone: f.phone.unwrap_or(false) || f.phone_channels.unwrap_or(false) || dispatcher,
             phone_channels: f.phone_channels.unwrap_or(false),
+            phone_dispatcher: dispatcher,
+            phone_name,
             net_capture: f.net_capture.unwrap_or(false),
             net_retention_days: f.net_retention_days.unwrap_or(DEFAULT_NET_RETENTION_DAYS),
             update_check: f.update_check.unwrap_or(true),
@@ -763,6 +787,21 @@ mod tests {
             ..Default::default()
         })?;
         assert!(saved.contains("jdk = 25"), "{saved}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_phone_dispatcher_is_a_phone_with_or_without_a_name() -> Result<()> {
+        let on: ConfigFile = toml::from_str("phone_dispatcher = true")?;
+        let c: Config = on.into();
+        assert!(c.phone && c.phone_dispatcher && c.phone_name.is_none());
+        let named: ConfigFile = toml::from_str("phone_dispatcher = \"test\"")?;
+        let c: Config = named.clone().into();
+        assert!(c.phone && c.phone_dispatcher);
+        assert_eq!(c.phone_name.as_deref(), Some("test"));
+        assert!(toml::to_string(&named)?.contains("phone_dispatcher = \"test\""));
+        let off: Config = toml::from_str::<ConfigFile>("phone_dispatcher = false")?.into();
+        assert!(!off.phone && !off.phone_dispatcher);
         Ok(())
     }
 
