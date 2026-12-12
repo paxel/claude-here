@@ -29,6 +29,38 @@ pub const CA_CRT: &str = "/usr/local/share/ca-certificates/claude_here.crt";
 /// the public roots. Clients that ignore the bundle are pointed here.
 pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
+/// The host's ssh agent, as `ssh-add -l` answers for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SshAgent {
+    /// It holds at least one key.
+    Keys,
+    /// It answers but holds no key.
+    NoKeys,
+    /// Nothing answers on the socket.
+    Unreachable,
+    /// Not asked, or `ssh-add` is missing or gave no known answer.
+    #[default]
+    Unchecked,
+}
+
+impl SshAgent {
+    /// Run `ssh-add -l` (or a stand-in) and read its exit code: 0 keys, 1 no
+    /// keys, 2 no agent.
+    fn ask(command: &mut std::process::Command) -> Self {
+        match command
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()
+            .and_then(|out| out.status.code())
+        {
+            Some(0) => Self::Keys,
+            Some(1) => Self::NoKeys,
+            Some(2) => Self::Unreachable,
+            _ => Self::Unchecked,
+        }
+    }
+}
+
 /// Facts about the host gathered before assembly (kept separate for tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostFacts {
@@ -43,6 +75,9 @@ pub struct HostFacts {
     /// `SSH_AUTH_SOCK` when it is set but names no file, so the `--ssh` note
     /// can say so instead of "not set".
     pub ssh_auth_sock_missing: Option<PathBuf>,
+    /// What `ssh-add -l` on the host says about the agent behind
+    /// `ssh_auth_sock`; only asked when `--ssh` is requested in `full` mode.
+    pub ssh_agent: SshAgent,
     pub known_hosts: Option<PathBuf>,
     /// Token from `gh auth token` on the host (keyring-backed logins keep it
     /// out of `hosts.yml`); only gathered when `gh` is requested in `full` mode.
@@ -146,6 +181,14 @@ impl HostFacts {
                 Some(p) if p.exists() => (Some(p), None),
                 other => (None, other),
             };
+        let ssh_agent = match &ssh_auth_sock {
+            Some(sock) if cfg.ssh && cfg.git_mode == GitMode::Full => SshAgent::ask(
+                std::process::Command::new("ssh-add")
+                    .arg("-l")
+                    .env("SSH_AUTH_SOCK", sock),
+            ),
+            _ => SshAgent::Unchecked,
+        };
         let empty_file = paths.config_dir.join("empty");
         let conversation = crate::state::has_project_conversation(
             paths,
@@ -163,6 +206,7 @@ impl HostFacts {
                     .join("ignore"),
             ),
             ssh_auth_sock,
+            ssh_agent,
             ssh_auth_sock_missing,
             known_hosts: exists(paths.home.join(".ssh").join("known_hosts")),
             gh_token: (cfg.gh && cfg.git_mode == GitMode::Full)
@@ -1131,7 +1175,18 @@ fn add_ssh_gh(
         return (ssh, gh);
     }
     if cfg.ssh {
-        if let Some(sock) = &facts.ssh_auth_sock {
+        if let (Some(sock), SshAgent::Unreachable) = (&facts.ssh_auth_sock, facts.ssh_agent) {
+            warnings.push(format!(
+                "--ssh requested but no ssh agent answers on {}; skipped",
+                sock.display()
+            ));
+        } else if let Some(sock) = &facts.ssh_auth_sock {
+            if facts.ssh_agent == SshAgent::NoKeys {
+                warnings.push(
+                    "--ssh forwards an ssh agent that holds no key; add one with ssh-add on the host, or git over ssh will fail"
+                        .into(),
+                );
+            }
             mounts.push(Mount::rw(sock, SSH_AGENT_PATH));
             env.push(("SSH_AUTH_SOCK".into(), SSH_AGENT_PATH.into()));
             if let Some(kh) = &facts.known_hosts {
@@ -1749,6 +1804,7 @@ mod tests {
             gitignore: Some("/home/axel/.config/git/ignore".into()),
             ssh_auth_sock: Some("/run/user/1000/ssh".into()),
             ssh_auth_sock_missing: None,
+            ssh_agent: SshAgent::Keys,
             known_hosts: Some("/home/axel/.ssh/known_hosts".into()),
             gh_token: Some("gho_test".into()),
             token_file: Some("/home/axel/.config/claude_here/token".into()),
@@ -2428,6 +2484,63 @@ mod tests {
             "token must never be on the command line"
         );
         assert!(a.info.ssh && a.info.gh);
+        Ok(())
+    }
+
+    #[test]
+    fn the_ssh_agent_is_read_from_the_exit_code_of_ssh_add() {
+        use std::process::Command;
+        let exit =
+            |code: &str| SshAgent::ask(Command::new("sh").args(["-c", &format!("exit {code}")]));
+        assert_eq!(exit("0"), SshAgent::Keys);
+        assert_eq!(exit("1"), SshAgent::NoKeys);
+        assert_eq!(exit("2"), SshAgent::Unreachable);
+        assert_eq!(exit("3"), SshAgent::Unchecked);
+        assert_eq!(
+            SshAgent::ask(&mut Command::new("/nonexistent/ssh-add")),
+            SshAgent::Unchecked
+        );
+    }
+
+    #[test]
+    fn an_agent_without_keys_is_forwarded_with_a_warning_and_a_dead_one_skipped() -> Result<()> {
+        let c = cfg(ConfigFile {
+            git_mode: Some(GitMode::Full),
+            ssh: Some(true),
+            ..Default::default()
+        });
+        let warned = |w: &[String]| w.iter().any(|w| w.contains("holds no key"));
+        let a = assemble(&c, &paths(), &facts(), &git(), &req())?;
+        assert!(a.info.ssh && !warned(&a.warnings), "{:?}", a.warnings);
+
+        let unchecked = HostFacts {
+            ssh_agent: SshAgent::Unchecked,
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &unchecked, &git(), &req())?;
+        assert!(a.info.ssh && !warned(&a.warnings), "{:?}", a.warnings);
+
+        let empty = HostFacts {
+            ssh_agent: SshAgent::NoKeys,
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &empty, &git(), &req())?;
+        assert!(a.info.ssh && warned(&a.warnings), "{:?}", a.warnings);
+
+        let dead = HostFacts {
+            ssh_agent: SshAgent::Unreachable,
+            ..facts()
+        };
+        let a = assemble(&c, &paths(), &dead, &git(), &req())?;
+        assert!(!a.info.ssh);
+        assert!(
+            a.warnings
+                .iter()
+                .any(|w| w
+                    == "--ssh requested but no ssh agent answers on /run/user/1000/ssh; skipped"),
+            "{:?}",
+            a.warnings
+        );
         Ok(())
     }
 
