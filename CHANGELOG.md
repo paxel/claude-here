@@ -1,10 +1,12 @@
 # Changelog
 
-## [0.7.0]
+## [1.0.1]
 
-### Internal
-- 22 Rust crates to their newest compatible releases, the fuzz crate's lockfile likewise ([here-1036](https://github.com/paxel/claude-here/issues/57)).
-- Workflow actions: paxel/gates v1.4.0 → v1.4.1, ossf/scorecard-action v2.5.0 → v2.6.0, github/codeql-action v4.39.3 → v4.39.5 ([here-1036](https://github.com/paxel/claude-here/issues/57)).
+### Changed
+- The documentation site's column uses the window's width, with text kept at its reading width, and a wide table scrolls sideways instead of squeezing its cells ([here-1060](https://github.com/paxel/claude-here/issues/94)).
+
+### Fixed
+- `--ssh` warns at the start when the host's ssh agent holds no key, instead of leaving it to the first `git push`, and skips an agent that does not answer ([here-1058](https://github.com/paxel/claude-here/issues/92)).
 
 ---
 

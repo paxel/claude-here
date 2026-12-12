@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Root phase of every claude_here session:
-#   1. publish the git and cloud modes where the sandbox user cannot change them
+#   1. publish the git, cloud, net and secrets modes where the sandbox user cannot change them
 #   2. apply the egress allowlist and start the capture as user `netlog`
 #   3. sync the bundled skills and plugin, drop to the sandbox user, run
 #   4. on exit, stop the capture, summarize and hand the files to the host
@@ -12,6 +12,7 @@ CH_CLOUD_MODE="${CH_CLOUD_MODE:-none}"
 CH_NET_CAPTURE="${CH_NET_CAPTURE:-1}"
 CH_NET_MODE="${CH_NET_MODE:-full}"
 CH_NET_ALLOW="${CH_NET_ALLOW:-}"
+CH_SECRETS_MODE="${CH_SECRETS_MODE:-env}"
 CH_PLUGIN_DIR="${CH_PLUGIN_DIR:-}"
 CH_CONTAINERS="${CH_CONTAINERS:-0}"
 CAP_DIR=/var/log/claude_here
@@ -30,7 +31,9 @@ mkdir -p /etc/claude_here
 printf '%s\n' "${CH_GIT_MODE}" > /etc/claude_here/git_mode
 printf '%s\n' "${CH_CLOUD_MODE}" > /etc/claude_here/cloud_mode
 printf '%s\n' "${CH_NET_MODE}" > /etc/claude_here/net_mode
-chmod 644 /etc/claude_here/git_mode /etc/claude_here/cloud_mode /etc/claude_here/net_mode
+printf '%s\n' "${CH_SECRETS_MODE}" > /etc/claude_here/secrets_mode
+chmod 644 /etc/claude_here/git_mode /etc/claude_here/cloud_mode /etc/claude_here/net_mode \
+  /etc/claude_here/secrets_mode
 
 # Company CA (ADR 0009): extend the system bundle, and the JDK's own store
 # when the jvm toolchain is present. Both land in the writable overlay only.
@@ -47,6 +50,25 @@ if [ "${CH_NET_MODE}" = "allowlist" ]; then
   /usr/local/lib/claude_here/net-allowlist.sh "${CH_NET_ALLOW}"
 fi
 
+# Secrets sidecar (here-1039): this container shares the sidecar's network
+# namespace. Every outgoing TCP connection goes to the proxy, except the
+# proxy's own (its group) and loopback. The tokens are only in the sidecar,
+# so a connection that slips past this rule carries a placeholder, nothing more.
+if [ "${CH_SECRETS_MODE}" = "proxy" ]; then
+  : "${CH_PROXY_PORT:?}" "${CH_PROXY_GID:?}"
+  iptables -t nat -A OUTPUT -p tcp -m owner --gid-owner "${CH_PROXY_GID}" -j RETURN
+  iptables -t nat -A OUTPUT -p tcp -d 127.0.0.0/8 -j RETURN
+  iptables -t nat -A OUTPUT -p tcp -j REDIRECT --to-ports "${CH_PROXY_PORT}"
+  for _ in $(seq 1 50); do
+    (exec 3<>"/dev/tcp/127.0.0.1/${CH_PROXY_PORT}") 2>/dev/null && break
+    sleep 0.1
+  done
+  if ! (exec 3<>"/dev/tcp/127.0.0.1/${CH_PROXY_PORT}") 2>/dev/null; then
+    echo "claude_here: the secrets proxy does not answer on port ${CH_PROXY_PORT}" >&2
+    exit 125
+  fi
+fi
+
 TCPDUMP_PID=""
 if [ "${CH_NET_CAPTURE}" = "1" ]; then
   mkdir -p "${CAP_DIR}"
@@ -58,16 +80,17 @@ if [ "${CH_NET_CAPTURE}" = "1" ]; then
   TCPDUMP_PID=$!
 fi
 
+run_as_user() {
+  env HOME="${HOME_DIR}" USER="${CH_USER}" LOGNAME="${CH_USER}" \
+    setpriv --reuid="${CH_UID}" --regid="${CH_GID}" --init-groups -- "$@"
+}
+
 # The bundled skills and language servers live in a read-only mount. Copy the
 # skills into the persistent home (they must be writable-adjacent to be found)
 # and register the marketplace once per plugin version, as the sandbox user.
 if [ -n "${CH_PLUGIN_DIR}" ] && [ -d "${CH_PLUGIN_DIR}" ]; then
   want="$(cat "${CH_PLUGIN_DIR}/.hash" 2>/dev/null || echo none)"
   have="$(cat "${HOME_DIR}/.claude/.claude_here_plugin" 2>/dev/null || echo none)"
-  run_as_user() {
-    env HOME="${HOME_DIR}" USER="${CH_USER}" LOGNAME="${CH_USER}" \
-      setpriv --reuid="${CH_UID}" --regid="${CH_GID}" --init-groups -- "$@"
-  }
   if [ "${want}" != "${have}" ]; then
     run_as_user mkdir -p "${HOME_DIR}/.claude/skills"
     run_as_user rm -rf "${HOME_DIR}/.claude/skills/claude_here"
@@ -83,6 +106,41 @@ if [ -n "${CH_PLUGIN_DIR}" ] && [ -d "${CH_PLUGIN_DIR}" ]; then
     fi
     run_as_user sh -c "printf '%s\n' \"${want}\" > \"${HOME_DIR}/.claude/.claude_here_plugin\""
   fi
+fi
+
+# twg's skills come with the twg layer. Each one is copied into the shared
+# ~/.claude/skills when this image has them, and the ones a twg image put there
+# are removed when it has not. The marker holds the version, then the names.
+TWG_SKILLS=/usr/local/share/claude_here/twg-skills
+twg_marker="${HOME_DIR}/.claude/.claude_here_twg_skills"
+twg_remove_listed() {
+  [ -f "${twg_marker}" ] || return 0
+  tail -n +2 "${twg_marker}" | while read -r name; do
+    case "${name}" in
+      ""|*/*|.*) ;;
+      *) run_as_user rm -rf "${HOME_DIR}/.claude/skills/${name}" ;;
+    esac
+  done
+}
+if [ -d "${TWG_SKILLS}" ]; then
+  want="$(head -n 1 "${TWG_SKILLS}/.version" 2>/dev/null || echo none)"
+  have="$(head -n 1 "${twg_marker}" 2>/dev/null || echo none)"
+  if [ "${want}" != "${have}" ]; then
+    twg_remove_listed
+    run_as_user mkdir -p "${HOME_DIR}/.claude/skills"
+    names=""
+    for d in "${TWG_SKILLS}"/*/; do
+      name="$(basename "${d}")"
+      run_as_user rm -rf "${HOME_DIR}/.claude/skills/${name}"
+      run_as_user cp -r "${d}" "${HOME_DIR}/.claude/skills/${name}"
+      names="${names}${name}
+"
+    done
+    run_as_user sh -c 'printf "%s\n%s" "$1" "$2" > "$3"' _ "${want}" "${names}" "${twg_marker}"
+  fi
+elif [ -f "${twg_marker}" ]; then
+  twg_remove_listed
+  run_as_user rm -f "${twg_marker}"
 fi
 
 # Containers inside the sandbox (ADR 0010): rootless podman as the sandbox

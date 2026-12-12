@@ -32,6 +32,62 @@ const SKILLS: &[(&str, &str)] = &[
     ("net-triage", include_str!("../images/skills/net-triage.md")),
 ];
 
+/// The phone line's MCP server (here-1041), run by the container's python3.
+pub(crate) const PHONE_SERVER: &str = include_str!("../images/phone-server.py");
+
+/// The `--settings` of a session with a phone line: hooks that put waiting
+/// calls into the conversation, with every prompt the user sends
+/// (`UserPromptSubmit`) and before the bot stops (`Stop`), so calls are seen
+/// without channels and without polling. Per session for the same reason as
+/// [`phone_mcp_config`].
+/// With `wake` (an interactive session) a second Stop hook runs in the
+/// background (`asyncRewake`): it waits for a call and wakes the idle bot
+/// with it (here-1051).
+pub fn phone_settings(plugin: &Path, wake: bool) -> Value {
+    let server = plugin.join("phone").join("server.py");
+    let command = |event: &str| format!("python3 {} hook {event}", server.display());
+    let mut stop = vec![json!({ "type": "command", "command": command("stop") })];
+    if wake {
+        stop.push(json!({
+            "type": "command",
+            "command": command("wait"),
+            "asyncRewake": true,
+            "timeout": WAKE_TIMEOUT_SECS,
+        }));
+    }
+    json!({
+        "hooks": {
+            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": command("prompt") }] }],
+            "Stop": [{ "hooks": stop }],
+        }
+    })
+}
+
+/// How long a waiting phone hook may wait for a call: a week. After that the
+/// bot is woken only by the next prompt or turn end, which start a new one.
+const WAKE_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// The `--mcp-config` of a session with a phone line: the phone server from
+/// the plugin directory `plugin` (as the container sees it), started by Claude
+/// Code with the session's environment, so it finds its number and mailbox.
+/// The plugin is shared by every session, so the server is not in its
+/// `.mcp.json`: a session without a line runs no phone server.
+/// With `ring` the server also pushes calls as channel events (`--ring`).
+pub fn phone_mcp_config(plugin: &Path, ring: bool) -> Value {
+    let mut args = vec![plugin.join("phone").join("server.py").display().to_string()];
+    if ring {
+        args.push("--ring".to_string());
+    }
+    json!({
+        "mcpServers": {
+            "phone": {
+                "command": "python3",
+                "args": args,
+            }
+        }
+    })
+}
+
 /// `lspServers` for the enabled toolchains, in the shape the marketplace
 /// manifest uses.
 fn lsp_servers(chain: &[&Toolchain]) -> Map<String, Value> {
@@ -109,6 +165,10 @@ fn files(chain: &[&Toolchain]) -> Result<Vec<(PathBuf, String)>> {
             serde_json::to_string_pretty(&plugin_json()).context("serializing plugin.json")?,
         ),
     ];
+    out.push((
+        PathBuf::from("phone").join("server.py"),
+        PHONE_SERVER.to_string(),
+    ));
     for (name, body) in SKILLS {
         out.push((
             PathBuf::from("skills").join(name).join("SKILL.md"),
@@ -136,6 +196,8 @@ pub fn generate(dir: &Path, chain: &[&Toolchain]) -> Result<String> {
         }
         fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
     }
+    // Up to 0.7 the plugin started the phone server for every session.
+    let _ = fs::remove_file(dir.join(".mcp.json"));
     fs::write(&marker, format!("{hash}\n"))
         .with_context(|| format!("writing {}", marker.display()))?;
     Ok(hash)
@@ -184,6 +246,52 @@ mod tests {
             &toolchain::resolve(&["go".into()]).unwrap_or_default(),
         )?;
         assert_ne!(a, c);
+        Ok(())
+    }
+
+    #[test]
+    fn the_plugin_carries_the_phone_server_without_starting_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(".mcp.json"), "{}")?;
+        generate(dir.path(), &[])?;
+        assert!(!dir.path().join(".mcp.json").exists());
+        let server = fs::read_to_string(dir.path().join("phone/server.py"))?;
+        assert!(server.contains("phone_inbox"));
+        assert!(
+            server.contains("--ring"),
+            "the server rings only when asked"
+        );
+        let hooks = phone_settings(Path::new("/p"), false);
+        assert_eq!(
+            hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+            "python3 /p/phone/server.py hook prompt"
+        );
+        assert_eq!(
+            hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "python3 /p/phone/server.py hook stop"
+        );
+        assert_eq!(
+            hooks["hooks"]["Stop"][0]["hooks"].as_array().map(Vec::len),
+            Some(1),
+            "a session without a terminal has no waiter"
+        );
+        let waking = phone_settings(Path::new("/p"), true);
+        let waiter = &waking["hooks"]["Stop"][0]["hooks"][1];
+        assert_eq!(waiter["command"], "python3 /p/phone/server.py hook wait");
+        assert_eq!(waiter["asyncRewake"], true);
+        assert_eq!(waiter["timeout"], 604_800);
+        let mcp = phone_mcp_config(Path::new("/home/ni/.claude_here/plugin"), false);
+        assert_eq!(mcp["mcpServers"]["phone"]["command"], "python3");
+        assert_eq!(
+            mcp["mcpServers"]["phone"]["args"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let ringing = phone_mcp_config(Path::new("/p"), true);
+        assert_eq!(ringing["mcpServers"]["phone"]["args"][1], "--ring");
+        assert_eq!(
+            mcp["mcpServers"]["phone"]["args"][0],
+            "/home/ni/.claude_here/plugin/phone/server.py"
+        );
         Ok(())
     }
 

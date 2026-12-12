@@ -27,6 +27,77 @@ fn memory_limit(memory: Option<String>) -> Option<String> {
     }
 }
 
+/// The JDK majors the jvm toolchain installs; the first is the default.
+pub const JDKS: &[u32] = &[21, 25, 27];
+
+/// The JDK major of the jvm toolchain, one of `JDKS`. Each major is an image
+/// layer of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct Jdk(u32);
+
+impl Jdk {
+    pub fn major(self) -> u32 {
+        self.0
+    }
+
+    /// The jvm layer's name in the image chain: `jvm` for the default major,
+    /// so its tags stay as they were, `jvm25` and so on for the others.
+    pub fn layer_name(self) -> String {
+        if self == Self::default() {
+            "jvm".to_string()
+        } else {
+            format!("jvm{}", self.0)
+        }
+    }
+}
+
+impl Default for Jdk {
+    fn default() -> Self {
+        Self(21)
+    }
+}
+
+impl TryFrom<u32> for Jdk {
+    type Error = String;
+
+    fn try_from(major: u32) -> std::result::Result<Self, Self::Error> {
+        if JDKS.contains(&major) {
+            Ok(Self(major))
+        } else {
+            let allowed: Vec<String> = JDKS.iter().map(u32::to_string).collect();
+            Err(format!(
+                "jdk {major} is not offered; use one of {}",
+                allowed.join(", ")
+            ))
+        }
+    }
+}
+
+impl From<Jdk> for u32 {
+    fn from(jdk: Jdk) -> Self {
+        jdk.0
+    }
+}
+
+impl fmt::Display for Jdk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for Jdk {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let major: u32 = s
+            .trim()
+            .parse()
+            .with_context(|| format!("jdk '{s}' is not a number"))?;
+        Self::try_from(major).map_err(anyhow::Error::msg)
+    }
+}
+
 /// How much git is allowed to do inside the container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -152,6 +223,82 @@ impl FromStr for NetMode {
     }
 }
 
+/// Where the session's bearer tokens live (here-1039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Secrets {
+    /// In the container's environment, from per-run env-files.
+    #[default]
+    Env,
+    /// In a sidecar only; the container holds placeholders.
+    Proxy,
+}
+
+impl Secrets {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Env => "env",
+            Self::Proxy => "proxy",
+        }
+    }
+}
+
+impl fmt::Display for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Secrets {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "env" => Ok(Self::Env),
+            "proxy" => Ok(Self::Proxy),
+            other => bail!("unknown secrets mode '{other}' (expected env or proxy)"),
+        }
+    }
+}
+
+/// The OCI runtime the session container runs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    /// Docker's default: a container on the host kernel.
+    #[default]
+    Runc,
+    /// Kata Containers: a microVM with its own guest kernel (native Linux only).
+    Kata,
+}
+
+impl Runtime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Runc => "runc",
+            Self::Kata => "kata",
+        }
+    }
+}
+
+impl fmt::Display for Runtime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Runtime {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "runc" => Ok(Self::Runc),
+            "kata" => Ok(Self::Kata),
+            other => bail!("unknown runtime '{other}' (expected runc or kata)"),
+        }
+    }
+}
+
 /// Mount access mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -228,6 +375,15 @@ pub struct TlsFile {
     pub ca: Option<String>,
 }
 
+/// `phone_dispatcher`: `true` lists the session under the project folder's
+/// name, a string under that name, `false` not at all (here-1057).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PhoneDispatcher {
+    On(bool),
+    Named(String),
+}
+
 /// On-disk representation. Every field optional so layers can be merged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -241,8 +397,20 @@ pub struct ConfigFile {
     pub git_mode: Option<GitMode>,
     pub cloud_mode: Option<CloudMode>,
     pub net_mode: Option<NetMode>,
+    /// `kata` runs the session in a Kata Containers microVM.
+    pub runtime: Option<Runtime>,
+    /// `proxy` keeps the bearer tokens in a sidecar, out of the container.
+    pub secrets: Option<Secrets>,
     pub ssh: Option<bool>,
     pub gh: Option<bool>,
+    /// Give the session a phone line to other sessions (off by default).
+    pub phone: Option<bool>,
+    /// Ring the phone through a Claude Code channel: starts Claude Code with
+    /// `--dangerously-load-development-channels server:phone`. Implies `phone`.
+    pub phone_channels: Option<bool>,
+    /// List the session on the phone dispatcher and let it look up the
+    /// others. Implies `phone`.
+    pub phone_dispatcher: Option<PhoneDispatcher>,
     pub net_capture: Option<bool>,
     pub net_retention_days: Option<u32>,
     /// Check once a day whether a newer claude_here or Claude Code release
@@ -250,6 +418,8 @@ pub struct ConfigFile {
     pub update_check: Option<bool>,
     /// `latest` or `stable` follows that channel; anything else is a pin.
     pub claude_version: Option<String>,
+    /// JDK major of the jvm toolchain, one of `JDKS`; ignored without jvm.
+    pub jdk: Option<Jdk>,
     pub memory: Option<String>,
     pub cpus: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -310,12 +480,18 @@ impl ConfigFile {
             git_mode,
             cloud_mode,
             net_mode,
+            runtime,
+            secrets,
             ssh,
             gh,
+            phone,
+            phone_channels,
+            phone_dispatcher,
             net_capture,
             net_retention_days,
             update_check,
             claude_version,
+            jdk,
             memory,
             cpus,
             node,
@@ -360,12 +536,23 @@ pub struct Config {
     pub git_mode: GitMode,
     pub cloud_mode: CloudMode,
     pub net_mode: NetMode,
+    pub runtime: Runtime,
+    pub secrets: Secrets,
     pub ssh: bool,
     pub gh: bool,
+    /// A phone line: `phone`, or implied by `phone_channels`.
+    pub phone: bool,
+    pub phone_channels: bool,
+    /// On the phone dispatcher (`phone_dispatcher`); implies `phone`.
+    pub phone_dispatcher: bool,
+    /// The name asked for on the dispatcher; `None` means the project folder's.
+    pub phone_name: Option<String>,
     pub net_capture: bool,
     pub net_retention_days: u32,
     pub update_check: bool,
     pub claude_version: String,
+    /// `None` when no layer sets it: the jvm toolchain then gets the default.
+    pub jdk: Option<Jdk>,
     pub memory: Option<String>,
     pub cpus: Option<f64>,
     pub env: Vec<String>,
@@ -420,6 +607,11 @@ fn migrate_legacy(f: &ConfigFile) -> (Option<String>, Vec<String>, Vec<String>) 
 impl From<ConfigFile> for Config {
     fn from(f: ConfigFile) -> Self {
         let (image, toolchains, legacy_notes) = migrate_legacy(&f);
+        let (dispatcher, phone_name) = match &f.phone_dispatcher {
+            Some(PhoneDispatcher::On(on)) => (*on, None),
+            Some(PhoneDispatcher::Named(name)) => (true, Some(name.clone())),
+            None => (false, None),
+        };
         Self {
             image,
             user: f.user.unwrap_or_else(|| DEFAULT_USER.to_string()),
@@ -427,12 +619,19 @@ impl From<ConfigFile> for Config {
             git_mode: f.git_mode.unwrap_or_default(),
             cloud_mode: f.cloud_mode.unwrap_or_default(),
             net_mode: f.net_mode.unwrap_or_default(),
+            runtime: f.runtime.unwrap_or_default(),
+            secrets: f.secrets.unwrap_or_default(),
             ssh: f.ssh.unwrap_or(false),
             gh: f.gh.unwrap_or(false),
+            phone: f.phone.unwrap_or(false) || f.phone_channels.unwrap_or(false) || dispatcher,
+            phone_channels: f.phone_channels.unwrap_or(false),
+            phone_dispatcher: dispatcher,
+            phone_name,
             net_capture: f.net_capture.unwrap_or(false),
             net_retention_days: f.net_retention_days.unwrap_or(DEFAULT_NET_RETENTION_DAYS),
             update_check: f.update_check.unwrap_or(true),
             claude_version: f.claude_version.unwrap_or_else(|| "latest".to_string()),
+            jdk: f.jdk,
             memory: memory_limit(f.memory),
             cpus: f.cpus,
             env: f.env,
@@ -554,11 +753,66 @@ mod tests {
         assert!(!c.net_capture, "capture is opt-in");
         assert!(c.update_check);
         assert_eq!(c.net_retention_days, 90);
-        assert!(!c.ssh && !c.gh);
+        assert!(!c.ssh && !c.gh && !c.phone && !c.phone_channels);
         assert_eq!(c.mcp, Vec::<String>::new());
         assert_eq!(c.truststore_password, "changeit");
         assert_eq!(c.ca, None);
         assert_eq!(c.memory.as_deref(), Some("8g"));
+    }
+
+    #[test]
+    fn jdk_is_one_of_the_offered_majors_and_the_last_layer_wins() -> Result<()> {
+        assert_eq!(Config::from(ConfigFile::default()).jdk, None);
+        assert_eq!(Jdk::default().major(), 21);
+        let global: ConfigFile = toml::from_str("jdk = 25")?;
+        let project: ConfigFile = toml::from_str("jdk = 27")?;
+        assert_eq!(global.jdk.map(Jdk::major), Some(25));
+        let merged = global.clone().merged_with(project);
+        assert_eq!(Config::from(merged).jdk.map(Jdk::major), Some(27));
+        let kept = global.merged_with(ConfigFile::default());
+        assert_eq!(kept.jdk.map(Jdk::major), Some(25));
+        let err = toml::from_str::<ConfigFile>("jdk = 17")
+            .err()
+            .map_or_default(|e| e.to_string());
+        assert!(
+            err.contains("jdk 17 is not offered; use one of 21, 25, 27"),
+            "{err}"
+        );
+        assert!("x".parse::<Jdk>().is_err());
+        assert_eq!(" 27 ".parse::<Jdk>()?.to_string(), "27");
+        assert_eq!(Jdk::default().layer_name(), "jvm");
+        assert_eq!("25".parse::<Jdk>()?.layer_name(), "jvm25");
+        let saved = toml::to_string(&ConfigFile {
+            jdk: Some("25".parse()?),
+            ..Default::default()
+        })?;
+        assert!(saved.contains("jdk = 25"), "{saved}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_phone_dispatcher_is_a_phone_with_or_without_a_name() -> Result<()> {
+        let on: ConfigFile = toml::from_str("phone_dispatcher = true")?;
+        let c: Config = on.into();
+        assert!(c.phone && c.phone_dispatcher && c.phone_name.is_none());
+        let named: ConfigFile = toml::from_str("phone_dispatcher = \"test\"")?;
+        let c: Config = named.clone().into();
+        assert!(c.phone && c.phone_dispatcher);
+        assert_eq!(c.phone_name.as_deref(), Some("test"));
+        assert!(toml::to_string(&named)?.contains("phone_dispatcher = \"test\""));
+        let off: Config = toml::from_str::<ConfigFile>("phone_dispatcher = false")?.into();
+        assert!(!off.phone && !off.phone_dispatcher);
+        Ok(())
+    }
+
+    #[test]
+    fn a_ringing_phone_is_a_phone() {
+        let c: Config = ConfigFile {
+            phone_channels: Some(true),
+            ..ConfigFile::default()
+        }
+        .into();
+        assert!(c.phone && c.phone_channels);
     }
 
     #[test]
@@ -705,6 +959,16 @@ isolated = true
             Some(NetMode::Allowlist)
         );
         assert!("none".parse::<NetMode>().is_err());
+        assert_eq!("kata".parse::<Runtime>().ok(), Some(Runtime::Kata));
+        assert_eq!("runc".parse::<Runtime>().ok(), Some(Runtime::Runc));
+        assert!("gvisor".parse::<Runtime>().is_err());
+        assert_eq!("proxy".parse::<Secrets>().ok(), Some(Secrets::Proxy));
+        assert_eq!(Secrets::Proxy.to_string(), "proxy");
+        assert!("vault".parse::<Secrets>().is_err());
+        assert_eq!(Config::from(ConfigFile::default()).secrets, Secrets::Env);
+        assert_eq!(Config::from(ConfigFile::default()).runtime, Runtime::Runc);
+        let kata: ConfigFile = toml::from_str("runtime = \"kata\"").unwrap_or_default();
+        assert_eq!(Config::from(kata).runtime, Runtime::Kata);
     }
 
     #[test]

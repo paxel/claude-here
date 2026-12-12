@@ -8,7 +8,7 @@
 # Exits 0 without doing anything when there is no keytool.
 set -eu
 pem="$1"
-keytool="${2:-/opt/graalvm/bin/keytool}"
+keytool="${2:-/opt/jdk/bin/keytool}"
 [ -x "${keytool}" ] || exit 0
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT

@@ -1,0 +1,24 @@
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 1.0.0 to 1.0.1: wider documentation pages, and --ssh warns at the start when the forwarded agent holds no key." -->
+<p class="lede">
+  1.0.1 gives the documentation room on wide screens and tells you at the start when
+  <code>--ssh</code> forwards an agent that cannot push. This page is the short version of the
+  <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
+</p>
+
+<h2>Changed</h2>
+<ul>
+  <li>
+    <strong>Wider pages</strong>: the documentation's column uses the window's width; text keeps
+    its reading width, and a table too wide for the column scrolls sideways instead of squeezing
+    its cells.
+  </li>
+</ul>
+
+<h2>Fixed</h2>
+<ul>
+  <li>
+    <strong><code>--ssh</code> agent</strong>: the start warns when the host's ssh agent holds no
+    key, instead of leaving it to the first <code>git push</code>, and skips an agent that does not
+    answer. See <a href="../guide/git-modes.html">Git modes</a>.
+  </li>
+</ul>

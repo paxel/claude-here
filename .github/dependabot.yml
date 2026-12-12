@@ -12,6 +12,26 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+  # The documentation site's lint and type-check tooling (package.json).
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
+    groups:
+      npm:
+        patterns: ["*"]
+  # coverage.py for the phone server's tests (tests/phone/requirements.txt).
+  - package-ecosystem: "pip"
+    directory: "/tests/phone"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
+    groups:
+      pip:
+        patterns: ["*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

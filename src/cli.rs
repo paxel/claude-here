@@ -3,7 +3,9 @@
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{CloudMode, ConfigFile, GitMode, MountMode, MountSpec, NetMode, TlsFile};
+use crate::config::{
+    CloudMode, ConfigFile, GitMode, Jdk, MountMode, MountSpec, NetMode, Runtime, Secrets, TlsFile,
+};
 
 /// Subcommand names recognized when given as the first argument.
 pub const SUBCOMMANDS: &[&str] = &[
@@ -15,6 +17,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "toolchains",
     "completions",
     "uninstall",
+    "proxy",
 ];
 
 /// Toolchain switches, shared by a run and `update`.
@@ -26,9 +29,12 @@ pub struct ToolchainFlags {
     /// rustup stable with clippy, rustfmt and rust-analyzer.
     #[arg(long, help_heading = "Toolchains")]
     pub rust: bool,
-    /// GraalVM 21, Maven, Gradle, kotlinc, jdtls.
+    /// Temurin JDK, Maven, Gradle, kotlinc, jdtls.
     #[arg(long, help_heading = "Toolchains")]
     pub jvm: bool,
+    /// JDK major of the jvm toolchain: 21 (default), 25 or 27.
+    #[arg(long, value_name = "VERSION", help_heading = "Toolchains")]
+    pub jdk: Option<Jdk>,
     /// Flutter and Dart SDK (alias: --flutter).
     #[arg(long, visible_alias = "flutter", help_heading = "Toolchains")]
     pub dart: bool,
@@ -76,6 +82,9 @@ pub struct ToolchainFlags {
     /// Rootless podman with the docker CLI and API socket: nested containers, testcontainers (alias: --podman).
     #[arg(long, visible_alias = "podman", help_heading = "Toolchains")]
     pub docker: bool,
+    /// Atlassian Teamwork Graph CLI: Jira, Confluence, Bitbucket, JSM (alias: --atlassian).
+    #[arg(long, visible_alias = "atlassian", help_heading = "Toolchains")]
+    pub twg: bool,
 }
 
 impl ToolchainFlags {
@@ -99,6 +108,7 @@ impl ToolchainFlags {
             (self.gcloud, "gcloud"),
             (self.azure, "azure"),
             (self.docker, "docker"),
+            (self.twg, "twg"),
         ] {
             if on {
                 v.push(name.to_string());
@@ -146,6 +156,12 @@ pub struct RunFlags {
     /// Extra host allowed in net mode allowlist. Repeatable.
     #[arg(long = "net-allow", value_name = "HOST")]
     pub net_allow: Vec<String>,
+    /// Container runtime: runc (default) or kata (microVM, native Linux only).
+    #[arg(long, value_name = "RUNTIME")]
+    pub runtime: Option<Runtime>,
+    /// Bearer tokens: env (default) or proxy (in a sidecar, placeholders in the container).
+    #[arg(long, value_name = "MODE")]
+    pub secrets: Option<Secrets>,
     /// MCP server from the host configuration to grant here. Repeatable.
     #[arg(long, value_name = "NAME")]
     pub mcp: Vec<String>,
@@ -155,6 +171,18 @@ pub struct RunFlags {
     /// Hand the host gh token to the container (git mode full only).
     #[arg(long)]
     pub gh: bool,
+    /// Give this session a phone line to other sessions.
+    #[arg(long)]
+    pub phone: bool,
+    /// Ring the phone through a Claude Code channel: starts Claude Code with
+    /// --dangerously-load-development-channels server:phone, which shows Claude
+    /// Code's warning. Implies --phone.
+    #[arg(long)]
+    pub phone_channels: bool,
+    /// List this session on the phone dispatcher, under NAME or the project
+    /// folder's name, and let it look up the other listed sessions. Implies --phone.
+    #[arg(long, value_name = "NAME", num_args = 0..=1, require_equals = true)]
+    pub phone_dispatcher: Option<Option<String>>,
     /// Raw docker run argument, appended before the image. Repeatable.
     #[arg(long = "docker-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub docker_arg: Vec<String>,
@@ -215,13 +243,22 @@ impl RunFlags {
         ConfigFile {
             image: self.image.clone(),
             toolchains: self.toolchain_names(),
+            jdk: self.tc.jdk,
             git_mode: self.git,
             cloud_mode: self.cloud,
             net_mode: self.net,
+            runtime: self.runtime,
+            secrets: self.secrets,
             net_allow: self.net_allow.clone(),
             mcp: self.mcp.clone(),
             ssh: self.ssh.then_some(true),
             gh: self.gh.then_some(true),
+            phone: self.phone.then_some(true),
+            phone_channels: self.phone_channels.then_some(true),
+            phone_dispatcher: self.phone_dispatcher.as_ref().map(|n| match n {
+                Some(name) => crate::config::PhoneDispatcher::Named(name.clone()),
+                None => crate::config::PhoneDispatcher::On(true),
+            }),
             net_capture: if self.net_log {
                 Some(true)
             } else {
@@ -281,6 +318,9 @@ pub enum Command {
         /// Toolchain to include. Repeatable.
         #[arg(long = "toolchain", short = 't', value_name = "NAME")]
         toolchain: Vec<String>,
+        /// JDK major of the jvm toolchain: 21 (default), 25 or 27.
+        #[arg(long, value_name = "VERSION")]
+        jdk: Option<Jdk>,
         /// Rebuild everything.
         #[arg(long)]
         rebuild: bool,
@@ -310,6 +350,16 @@ pub enum Command {
         /// Every project's volumes, not only this project's.
         #[arg(long)]
         all: bool,
+    },
+    /// Run the secrets sidecar (started by claude_here inside its own container).
+    #[command(hide = true)]
+    Proxy {
+        /// The proxy configuration written by the host.
+        #[arg(long)]
+        config: std::path::PathBuf,
+        /// Loopback port to listen on.
+        #[arg(long, default_value_t = crate::proxy::PORT)]
+        port: u16,
     },
     /// Print shell completions.
     Completions {
@@ -443,12 +493,17 @@ const VALUE_FLAGS: &[&str] = &[
     "--cloud",
     "--net",
     "--net-allow",
+    "--runtime",
+    "--secrets",
     "--mcp",
     "--docker-arg",
     "--ca",
     "--memory",
     "--cpus",
+    "--jdk",
 ];
+/// Tool flags whose value is optional and only ever given with `=`.
+const EQUALS_FLAGS: &[&str] = &["--phone-dispatcher"];
 /// Tool flags without a value.
 const BOOL_FLAGS: &[&str] = &[
     "--rust",
@@ -474,8 +529,13 @@ const BOOL_FLAGS: &[&str] = &[
     "--az",
     "--docker",
     "--podman",
+    "--twg",
+    "--atlassian",
     "--ssh",
     "--gh",
+    "--phone",
+    "--phone-channels",
+    "--phone-dispatcher",
     "--net-log",
     "--no-net-log",
     "--rebuild",
@@ -526,7 +586,7 @@ pub fn split_args<I: IntoIterator<Item = String>>(args: I) -> Split {
             continue;
         }
         if let Some((k, _)) = a.split_once('=')
-            && VALUE_FLAGS.contains(&k)
+            && (VALUE_FLAGS.contains(&k) || EQUALS_FLAGS.contains(&k))
         {
             out.tool.push(a);
             continue;
@@ -567,6 +627,60 @@ mod tests {
         assert_eq!(s.tool, v(&["--rust", "--git=commit", "--ssh"]));
         assert_eq!(s.claude, v(&["-p", "hello world", "--model", "opus"]));
         assert!(!s.wants_help);
+    }
+
+    #[test]
+    fn phone_channels_is_ours_and_the_channel_flag_is_claudes() {
+        let s = split_args(v(&[
+            "--phone-channels",
+            "--dangerously-load-development-channels",
+            "plugin:foo@bar",
+        ]));
+        assert_eq!(s.tool, v(&["--phone-channels"]));
+        assert_eq!(
+            s.claude,
+            v(&["--dangerously-load-development-channels", "plugin:foo@bar"])
+        );
+    }
+
+    #[test]
+    fn phone_dispatcher_takes_its_name_only_with_an_equals_sign() {
+        use crate::config::PhoneDispatcher;
+        let s = split_args(v(&["--phone-dispatcher", "fix the bug"]));
+        assert_eq!(s.tool, v(&["--phone-dispatcher"]));
+        assert_eq!(s.claude, v(&["fix the bug"]));
+        assert_eq!(
+            parse(s.tool).as_config_layer().phone_dispatcher,
+            Some(PhoneDispatcher::On(true))
+        );
+        let s = split_args(v(&["--phone-dispatcher=test", "-p", "hi"]));
+        assert_eq!(s.tool, v(&["--phone-dispatcher=test"]));
+        assert_eq!(
+            parse(s.tool).as_config_layer().phone_dispatcher,
+            Some(PhoneDispatcher::Named("test".into()))
+        );
+        assert_eq!(
+            parse(v(&["--phone"])).as_config_layer().phone_dispatcher,
+            None
+        );
+    }
+
+    #[test]
+    fn jdk_takes_a_value_and_lands_in_the_cli_layer() {
+        let s = split_args(v(&["--jvm", "--jdk", "25", "-p", "hi"]));
+        assert_eq!(s.tool, v(&["--jvm", "--jdk", "25"]));
+        let f = parse(s.tool);
+        assert_eq!(f.as_config_layer().jdk.map(Jdk::major), Some(25));
+        assert_eq!(parse(v(&["--jvm"])).as_config_layer().jdk, None);
+        let bad = RunFlags::try_parse_from(v(&["claude_here", "--jdk", "17"]))
+            .err()
+            .map_or_default(|e| e.to_string());
+        assert!(bad.contains("use one of 21, 25, 27"), "{bad}");
+        let build = Cli::try_parse_from(v(&["claude_here", "build", "-t", "jvm", "--jdk", "27"]));
+        assert!(matches!(
+            build.map(|c| c.command),
+            Ok(Command::Build { jdk: Some(j), .. }) if j.major() == 27
+        ));
     }
 
     #[test]

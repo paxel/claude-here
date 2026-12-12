@@ -3,7 +3,7 @@
 #
 # Global file, so every project on the machine gets it; a project's
 # .claude_here/config.toml overrides single keys and appends to the lists.
-# See docs/company-ca-and-proxy.md.
+# See https://paxel.github.io/claude-here/guide/company-network.html.
 
 # Host variables passed through by name; values are never written here.
 env = ["http_proxy", "https_proxy", "no_proxy"]

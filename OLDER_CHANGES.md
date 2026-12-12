@@ -1,5 +1,78 @@
 # Older changes
 
+## [1.0.0] - 2026-12-12
+
+### Added
+- `--phone-dispatcher[=NAME]` lists a session on the phone dispatcher, so its bot can look up other listed sessions by name with `phone_directory` instead of being given their numbers ([here-1057](https://github.com/paxel/claude-here/issues/89)).
+
+### Fixed
+- The Claude Code layer build retries `claude install` when it times out on a slow network, instead of failing ([here-1055](https://github.com/paxel/claude-here/issues/86)).
+- A skipped `--ssh` says when `SSH_AUTH_SOCK` points to a socket that does not exist, instead of claiming it is not set ([here-1016](https://github.com/paxel/claude-here/issues/24)).
+- A bot reads its phone number from the line every time instead of repeating an old one after the session moved to a new container, and answers calls as your requests by proxy instead of waiting for your permission ([here-1052](https://github.com/paxel/claude-here/issues/82)).
+
+## [0.10.0] - 2026-12-09
+
+### Added
+- `jdk = 25` (or `--jdk 25`) picks the jvm toolchain's JDK: 21 (default), 25 or 27 ([here-1053](https://github.com/paxel/claude-here/issues/83)).
+
+### Changed
+- The jvm toolchain installs Eclipse Temurin instead of GraalVM CE ([here-1053](https://github.com/paxel/claude-here/issues/83)).
+- The jvm toolchain's Gradle is 9.9.3 instead of 8.14, so it runs on JDK 25 and 27 ([here-1053](https://github.com/paxel/claude-here/issues/83)).
+- The first start after the update rebuilds every image once ([here-1053](https://github.com/paxel/claude-here/issues/83)).
+
+### Removed
+- GraalVM's `native-image` is no longer in the jvm toolchain ([here-1053](https://github.com/paxel/claude-here/issues/83)).
+
+### Fixed
+- A changed or removed company CA (`[tls] ca`) no longer stays baked into the rebuilt images ([here-1054](https://github.com/paxel/claude-here/issues/85)).
+
+### Security
+- serde_json 1.0.157 and, in the python toolchain, filelock 4.4.1 fix published advisories.
+
+## [0.9.1] - 2026-12-05
+
+### Added
+- A phone call wakes a bot that sits idle, also without channels: a background Stop hook waits for calls and starts a turn with them ([here-1051](https://github.com/paxel/claude-here/issues/78)).
+
+## [0.9.0] - 2026-12-04
+
+### Added
+- `--phone-channels` (or `phone_channels = true`) makes phone calls ring, also for a bot that sits idle: Claude Code is started with its own `--dangerously-load-development-channels server:phone` and shows its warning; your own channels in that flag are kept. It implies `--phone`; without it the hooks carry the calls ([here-1049](https://github.com/paxel/claude-here/issues/75)).
+
+### Fixed
+- A phone call is no longer lost when a hook or `phone_inbox` cannot hand it over: it moves to `inbox/seen/` only after it reached the conversation, and stays waiting otherwise ([here-1048](https://github.com/paxel/claude-here/issues/74)).
+
+## [0.8.0] - 2026-12-04
+
+### Added
+- Phone calls reach the bot without polling: waiting calls are added to the next prompt you send, and a bot that is about to stop answers them first ([here-1045](https://github.com/paxel/claude-here/issues/70)).
+
+### Changed
+- The phone line is opt-in: `--phone` or `phone = true` gives a session its number, and without it no phone server runs. Calls no longer ring, so Claude Code is no longer started with `--dangerously-load-development-channels` ([here-1043](https://github.com/paxel/claude-here/issues/68)).
+- A session sees only its own project's transcripts, prompt history, file history, pastes, shell snapshots and session environments; they live under `~/.config/claude_here/state/<project>/`. Settings, skills, plugins and the token stay shared. On a project's first run its transcripts move there and its prompt history is copied ([here-1046](https://github.com/paxel/claude-here/issues/71)).
+
+### Fixed
+- Calls are no longer lost when the phone server restarts or a `-p` run ends: a call stays in the inbox on disk until it has been shown, then moves to `inbox/seen/` ([here-1044](https://github.com/paxel/claude-here/issues/69)).
+
+## [0.7.0] - 2026-12-04
+
+### Added
+- `--twg` (alias `--atlassian`): Atlassian's Teamwork Graph CLI with its agent skills and telemetry off. `~/.config/twg` is mounted under `--cloud ro|full`, and `ro` allows read commands only. Images are rebuilt, because the entrypoint changed ([here-1038](https://github.com/paxel/claude-here/issues/61)).
+- `--runtime kata` (or `runtime = "kata"`) runs the session in a Kata Containers microVM with its own kernel, on native Linux only. claude_here refuses to start when `/dev/kvm` or Kata is missing ([here-1040](https://github.com/paxel/claude-here/issues/63)).
+- Phone line between sessions: every session has a random phone number, and a bot can call another session's number. In interactive sessions the call rings; otherwise the bot reads it with `phone_inbox` ([here-1041](https://github.com/paxel/claude-here/issues/64)).
+- `--secrets proxy` (or `secrets = "proxy"`) keeps Claude's token, `GH_TOKEN` and `TWG_TOKEN` in a sidecar, on Linux. The session holds placeholders, and only requests to the hosts that need a token are decrypted to add it ([here-1039](https://github.com/paxel/claude-here/issues/62)).
+
+### Changed
+- The documentation moved from the README to a site at [paxel.github.io/claude-here](https://paxel.github.io/claude-here/), one version per release, with a Start, a Guide and a Reference section ([here-1042](https://github.com/paxel/claude-here/issues/66)).
+- Each session's `/tmp` lives under `~/.cache/claude_here/tmp/` on disk instead of the host's `/tmp`, so it no longer takes RAM where `/tmp` is a tmpfs ([here-1037](https://github.com/paxel/claude-here/issues/59)).
+
+### Security
+- The azure layer installs python-semver 3.1.3, which fixes a ReDoS (GHSA-3qgw-g8j9-rcg4); `--azure` images are rebuilt.
+
+### Internal
+- 22 Rust crates to their newest compatible releases, the fuzz crate's lockfile likewise ([here-1036](https://github.com/paxel/claude-here/issues/57)).
+- Workflow actions: paxel/gates v1.4.0 → v1.4.1, ossf/scorecard-action v2.5.0 → v2.6.0, github/codeql-action v4.39.3 → v4.39.5 ([here-1036](https://github.com/paxel/claude-here/issues/57)).
+
 ## [0.6.1] - 2026-11-21
 
 * Every release file carries a CycloneDX SBOM of the source and a Sigstore bundle

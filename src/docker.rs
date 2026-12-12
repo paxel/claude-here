@@ -91,6 +91,10 @@ pub struct RunSpec {
     pub devices: Vec<String>,
     /// Named volumes `(name, container path)`.
     pub volumes: Vec<(String, PathBuf)>,
+    /// `--runtime NAME`; `None` is the daemon's default (runc).
+    pub runtime: Option<String>,
+    /// `--network NAME`, e.g. `container:<sidecar>`; `None` is docker's default.
+    pub network: Option<String>,
     pub tty: bool,
     /// Command executed by the entrypoint.
     pub command: Vec<String>,
@@ -106,7 +110,14 @@ impl RunSpec {
             a.push("-i".into());
         }
         a.extend(["--name".into(), self.container_name.clone()]);
-        a.extend(["--hostname".into(), self.hostname.clone()]);
+        // A container in another container's network namespace takes its
+        // hostname from there; docker refuses both.
+        if self.network.is_none() {
+            a.extend(["--hostname".into(), self.hostname.clone()]);
+        }
+        if let Some(n) = &self.network {
+            a.extend(["--network".into(), n.clone()]);
+        }
         a.extend(["--cap-drop".into(), "ALL".into()]);
         for cap in CAPS {
             a.extend(["--cap-add".into(), (*cap).to_string()]);
@@ -125,6 +136,9 @@ impl RunSpec {
         }
         if let Some(p) = &self.seccomp {
             a.extend(["--security-opt".into(), format!("seccomp={}", p.display())]);
+        }
+        if let Some(r) = &self.runtime {
+            a.extend(["--runtime".into(), r.clone()]);
         }
         a.extend(["--pids-limit".into(), PIDS_LIMIT.to_string()]);
         if let Some(m) = &self.memory {
@@ -367,8 +381,10 @@ pub mod fake {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::Duration;
 
-    use anyhow::Result;
+    use anyhow::{Result, bail};
 
     use super::Docker;
 
@@ -411,6 +427,26 @@ case "$1" in
 esac
 "#;
 
+    /// A child that another test forks while the script is still open for
+    /// writing holds that file descriptor until its own exec, and running the
+    /// script meanwhile fails with "Text file busy". Once one run gets
+    /// through, no such descriptor is left.
+    fn wait_until_executable(bin: &Path) -> Result<()> {
+        const TEXT_FILE_BUSY: i32 = 26;
+        for _ in 0..200 {
+            match Command::new(bin).arg("probe").output() {
+                Err(e) if e.raw_os_error() == Some(TEXT_FILE_BUSY) => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => {
+                    result?;
+                    return Ok(());
+                }
+            }
+        }
+        bail!("{} stayed busy", bin.display())
+    }
+
     pub struct FakeDocker {
         pub dir: tempfile::TempDir,
         pub docker: Docker,
@@ -424,6 +460,8 @@ esac
             let text = SCRIPT.replace("__STATE__", &dir.path().display().to_string());
             fs::write(&bin, text)?;
             fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))?;
+            wait_until_executable(&bin)?;
+            fs::remove_file(dir.path().join("calls"))?;
             let docker = Docker {
                 binary: bin.display().to_string(),
             };
@@ -562,6 +600,8 @@ mod tests {
             seccomp: None,
             devices: vec![],
             volumes: vec![],
+            runtime: None,
+            network: None,
             tty: true,
             command: vec!["claude".into(), "-p".into(), "hi".into()],
         };

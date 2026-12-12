@@ -41,9 +41,11 @@ the missing approvers and stale-review dismissal, so it stays below maximal."""
 [[IgnoredAlerts]]
 tool = "Scorecard"
 rule = "MaintainedID"
-ignoreUntil = 2026-12-18
+ignoreUntil = 2026-12-28
 reason = """The repository was created on 2026-09-19; Scorecard flags every repository younger \
-than 90 days, whatever its activity. The finding ends by itself on 2026-12-18."""
+than 90 days, whatever its activity. The finding ends by itself on 2026-12-18, but Scorecard's \
+weekly scan (Monday 06:11) only clears it after the Security run of Monday 2026-12-21 (05:23), \
+so the acceptance lasts until the scan of 2026-12-21 has run."""
 
 # The same young repository: Scorecard's SASTID counts only pull requests merged with SAST, and
 # the first commits went straight to summer. Same date as MaintainedID; by then pull requests
@@ -206,6 +208,15 @@ to that user before Claude starts (ADR 0002, ADR 0005)."""
 tool = "SonarQube Cloud"
 rule = "docker:S6471"
 path = "images/toolchains/uv.dockerfile"
+ignoreUntil = 2027-05-21
+reason = """The image ends as root by design: the entrypoint's root phase writes the git, cloud and \
+network modes to /etc/claude_here/, where the sandbox user cannot change them, and then drops \
+to that user before Claude starts (ADR 0002, ADR 0005)."""
+
+[[IgnoredAlerts]]
+tool = "SonarQube Cloud"
+rule = "docker:S6471"
+path = "images/toolchains/twg.dockerfile"
 ignoreUntil = 2027-05-21
 reason = """The image ends as root by design: the entrypoint's root phase writes the git, cloud and \
 network modes to /etc/claude_here/, where the sandbox user cannot change them, and then drops \
@@ -406,3 +417,20 @@ path = "images/toolchains/uv.dockerfile"
 ignoreUntil = 2027-05-21
 reason = """FROM ${BASE} names the local base image that claude_here builds on the user's \
 machine; there is no registry digest to pin it by. Its own FROM is pinned by digest."""
+
+[[IgnoredAlerts]]
+tool = "Scorecard"
+rule = "PinnedDependenciesID"
+path = "images/toolchains/twg.dockerfile"
+ignoreUntil = 2027-05-21
+reason = """FROM ${BASE} names the local base image that claude_here builds on the user's \
+machine; there is no registry digest to pin it by. Its own FROM is pinned by digest."""
+
+# The documentation site's build script (here-1042).
+[[IgnoredAlerts]]
+tool = "SonarQube Cloud"
+rule = "jssecurity:S6549"
+path = "scripts/build-site.js"
+ignoreUntil = 2027-05-21
+reason = """The local preview server resolves the requested path and refuses anything outside \
+the output directory before it touches the file system."""

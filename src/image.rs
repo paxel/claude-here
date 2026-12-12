@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
+use crate::config::Jdk;
 use crate::docker::{Build, Docker};
 use crate::paths::HostPaths;
 use crate::run::CA_BUNDLE;
@@ -150,6 +151,12 @@ pub fn project_tag(stem: &str, has_user_layer: bool, project_dir: &Path) -> Stri
 /// BuildKit secret id under which the base build sees the company CA.
 pub const CA_SECRET: &str = "claude_here_ca";
 
+/// The CA's sha256 as `sha256sum` prints it, the base build's cache key for
+/// the CA step.
+pub fn ca_sha256(ca: &str) -> String {
+    hex::encode(Sha256::digest(ca.as_bytes()))
+}
+
 /// Hash of everything the base layer is built from: the files, the identity
 /// and the company CA, so a changed or removed CA rebuilds the chain.
 pub fn base_hash(id: &Identity, ca: Option<&str>) -> String {
@@ -168,6 +175,9 @@ pub fn base_hash(id: &Identity, ca: Option<&str>) -> String {
     ])
 }
 
+/// The toolchain whose layer depends on `Builder::jdk`.
+const JVM: &str = "jvm";
+
 /// Orchestrates building the image chain.
 pub struct Builder<'a> {
     pub docker: &'a Docker,
@@ -175,6 +185,8 @@ pub struct Builder<'a> {
     pub identity: Identity,
     /// Toolchain layers in build order, as returned by `toolchain::resolve`.
     pub toolchains: Vec<&'static Toolchain>,
+    /// JDK major of the jvm layer, when jvm is in the chain.
+    pub jdk: Jdk,
     pub policy: BuildPolicy,
     /// `[tls] ca`, expanded: baked into the base layer's bundle so every
     /// download of every layer works behind a TLS-intercepting proxy
@@ -198,7 +210,7 @@ impl Builder<'_> {
         let mut tag = self.ensure_base()?;
         let mut names: Vec<String> = Vec::new();
         for t in &self.toolchains {
-            names.push(t.name.to_string());
+            names.push(self.layer_name(t));
             let layer_tag = chain_tag(self.identity.uid, &names);
             tag = self.ensure_toolchain(&layer_tag, t, &tag)?;
         }
@@ -218,8 +230,17 @@ impl Builder<'_> {
     }
 
     fn stem(&self) -> String {
-        let names: Vec<String> = self.toolchains.iter().map(|t| t.name.to_string()).collect();
+        let names: Vec<String> = self.toolchains.iter().map(|t| self.layer_name(t)).collect();
         chain_tag(self.identity.uid, &names)
+    }
+
+    /// A toolchain's name in the chain tag; the jvm layer's names its JDK.
+    fn layer_name(&self, toolchain: &Toolchain) -> String {
+        if toolchain.name == JVM {
+            self.jdk.layer_name()
+        } else {
+            toolchain.name.to_string()
+        }
     }
 
     /// `(tag, snippet)` of the global user layer and the project layer, in
@@ -275,10 +296,13 @@ impl Builder<'_> {
             secrets: Vec::new(),
             refresh: self.policy.refresh_base,
         };
-        if let Some(p) = &self.ca {
+        if let (Some(p), Some(text)) = (&self.ca, &ca) {
             build
                 .build_args
                 .push(("CH_CA_BUNDLE".to_string(), CA_BUNDLE.to_string()));
+            build
+                .build_args
+                .push(("CH_CA_SHA256".to_string(), ca_sha256(text)));
             build.secrets.push((CA_SECRET.to_string(), p.clone()));
         }
         self.docker.build(&build)?;
@@ -290,6 +314,15 @@ impl Builder<'_> {
         let mut inputs: Vec<&str> = vec![&parent_id, toolchain.dockerfile];
         for (name, content) in toolchain.files {
             inputs.extend([*name, *content]);
+        }
+        let mut build_args = vec![
+            ("BASE".to_string(), parent.to_string()),
+            ("CH_USER".to_string(), self.identity.user.clone()),
+        ];
+        let jdk = self.jdk.to_string();
+        if toolchain.name == JVM {
+            inputs.push(&jdk);
+            build_args.push(("JDK".to_string(), jdk.clone()));
         }
         let hash = hash_inputs(&inputs);
         if self.is_current(tag, &hash) {
@@ -305,10 +338,7 @@ impl Builder<'_> {
         self.docker.build(&Build {
             context: ctx.dir.clone(),
             tag: tag.to_string(),
-            build_args: vec![
-                ("BASE".to_string(), parent.to_string()),
-                ("CH_USER".to_string(), self.identity.user.clone()),
-            ],
+            build_args,
             labels: Self::labels(&hash),
             ..Default::default()
         })?;
@@ -572,6 +602,60 @@ mod tests {
         }
     }
 
+    /// Runs the Claude layer's install loop against a fake binary that fails
+    /// `failures` times before it succeeds; returns the exit code and stderr.
+    fn run_install_loop(failures: u32) -> Result<(i32, String)> {
+        let start = DOCKERFILE_CLAUDE.find(" && tries=0").unwrap_or(0);
+        let end = DOCKERFILE_CLAUDE
+            .find(" && rm -f /tmp/claude-download")
+            .unwrap_or(0);
+        let lines: String = DOCKERFILE_CLAUDE
+            .get(start..end)
+            .unwrap_or_default()
+            .trim_end()
+            .trim_end_matches('\\')
+            .to_string();
+        let dir = tempfile::tempdir()?;
+        let fake = dir.path().join("claude-download");
+        let count = dir.path().join("count");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nn=$(cat {c} 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {c}\n[ $n -gt {failures} ]\n",
+                c = count.display()
+            ),
+        )?;
+        fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        let script = format!(
+            "set -eu\nsleep() {{ :; }}\nversion=1\ntrue{}",
+            lines.replace("/tmp/claude-download", &fake.display().to_string())
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ))
+    }
+
+    /// `claude install` downloads again with its own 10 second timeout; a
+    /// slow network gets three tries before the layer build fails.
+    #[test]
+    fn claude_install_is_tried_three_times() -> Result<()> {
+        assert_eq!(run_install_loop(0)?, (0, String::new()));
+        let (code, err) = run_install_loop(2)?;
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            err.contains("try 2 of 3") && err.contains("try 3 of 3"),
+            "{err}"
+        );
+        let (code, err) = run_install_loop(3)?;
+        assert_eq!(code, 1, "{err}");
+        Ok(())
+    }
+
     /// Claude Code lives in its own last layer, so a new release rebuilds
     /// that layer alone and never the base below it.
     #[test]
@@ -650,9 +734,20 @@ mod tests {
             DOCKERFILE_BASE.contains(&format!("install -m 644 /run/secrets/{CA_SECRET} {crt}"))
         );
         assert!(DOCKERFILE_BASE.contains("update-ca-certificates"));
+        assert!(DOCKERFILE_BASE.contains(&format!(
+            "ARG CH_CA_SHA256=\nENV NODE_EXTRA_CA_CERTS=${{CH_CA_BUNDLE}}\nRUN --mount=type=secret,id={CA_SECRET}"
+        )));
+        assert!(DOCKERFILE_BASE.contains(&format!(
+            "echo \"${{CH_CA_SHA256}}  /run/secrets/{CA_SECRET}\" | sha256sum -c -"
+        )));
+        assert_eq!(
+            ca_sha256("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         assert!(DOCKERFILE_BASE.contains(&format!("cert = {CA_BUNDLE}\\n' > /etc/pip.conf")));
         assert!(
-            DOCKERFILE_BASE.contains("ARG CH_CA_BUNDLE=\nENV NODE_EXTRA_CA_CERTS=${CH_CA_BUNDLE}")
+            DOCKERFILE_BASE
+                .contains("ARG CH_CA_BUNDLE=\nARG CH_CA_SHA256=\nENV NODE_EXTRA_CA_CERTS=")
         );
         // The CA step must come before the first download of the base.
         let ca_step = DOCKERFILE_BASE.find("/run/secrets/").unwrap_or(usize::MAX);
@@ -664,14 +759,117 @@ mod tests {
             .map_or_default(|t| t.dockerfile);
         assert!(jvm.contains(&format!("/usr/local/lib/claude_here/ca-jvm.sh {crt}")));
         let import = jvm.find("ca-jvm.sh").unwrap_or(0);
-        let graalvm = jvm.find("JAVA_HOME=/opt/graalvm").unwrap_or(usize::MAX);
-        assert!(graalvm < import, "the import needs the JDK");
+        let jdk = jvm.find("JAVA_HOME=/opt/jdk").unwrap_or(usize::MAX);
+        assert!(jdk < import, "the import needs the JDK");
+        assert!(CA_JVM.contains("/opt/jdk/bin/keytool"));
+    }
+
+    /// Every offered JDK has a pinned Temurin release with its sha256 for
+    /// both architectures, and nothing else is offered.
+    #[test]
+    fn the_jvm_layer_pins_every_offered_jdk() {
+        let jvm = crate::toolchain::TOOLCHAINS
+            .iter()
+            .find(|t| t.name == "jvm")
+            .map_or_default(|t| t.dockerfile);
+        assert!(jvm.contains(&format!("ARG JDK={}", Jdk::default())));
+        assert!(jvm.contains("sha256sum -c -"));
+        let pins: Vec<&str> = jvm
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains(") rel="))
+            .collect();
+        assert_eq!(pins.len(), crate::config::JDKS.len() * 2, "{pins:?}");
+        for major in crate::config::JDKS {
+            for arch in ["amd64", "arm64"] {
+                let pin = pins
+                    .iter()
+                    .find(|l| l.starts_with(&format!("{major}-{arch})")))
+                    .unwrap_or(&"");
+                assert!(pin.contains(&format!("rel={major}.")), "{major}-{arch}");
+                let sum = pin.split("sum=").nth(1).unwrap_or("");
+                let sum = sum.split(' ').next().unwrap_or("");
+                assert_eq!(sum.len(), 64, "{major}-{arch}: {sum}");
+            }
+        }
     }
 
     #[test]
     fn detects_instructions() {
         assert!(!has_instructions("# only comment\n\n   \n"));
         assert!(has_instructions("# c\nRUN apt-get install -y x\n"));
+    }
+
+    /// Runs the entrypoint's twg skills block against `skills` (the image
+    /// directory, or a missing path for an image without twg) and `home`.
+    fn sync_twg_skills(skills: &Path, home: &Path) -> Result<()> {
+        let start = ENTRYPOINT
+            .find("TWG_SKILLS=/usr/local/share")
+            .unwrap_or_default();
+        let end = ENTRYPOINT
+            .find("# Containers inside the sandbox")
+            .unwrap_or_default();
+        let block = ENTRYPOINT[start..end].replace(
+            "/usr/local/share/claude_here/twg-skills",
+            &skills.to_string_lossy(),
+        );
+        let script = format!(
+            "set -euo pipefail\nrun_as_user() {{ \"$@\"; }}\nHOME_DIR={}\n{block}",
+            home.display()
+        );
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn entrypoint_adds_twg_skills_with_the_layer_and_removes_them_without() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let skills = dir.path().join("twg-skills");
+        let home = dir.path().join("home");
+        fs::create_dir_all(skills.join("twg-jira/references"))?;
+        fs::write(skills.join("twg-jira/SKILL.md"), "jira")?;
+        fs::write(skills.join("twg-jira/references/q.md"), "q")?;
+        fs::create_dir_all(skills.join("twg"))?;
+        fs::write(skills.join("twg/SKILL.md"), "twg")?;
+        fs::write(skills.join(".version"), "abc\n")?;
+        fs::create_dir_all(home.join(".claude/skills/mine"))?;
+
+        sync_twg_skills(&skills, &home)?;
+        let installed = home.join(".claude/skills");
+        assert_eq!(
+            fs::read_to_string(installed.join("twg-jira/SKILL.md"))?,
+            "jira"
+        );
+        assert!(installed.join("twg-jira/references/q.md").exists());
+        assert!(installed.join("twg/SKILL.md").exists());
+
+        // An image without the layer takes exactly what a twg image put there.
+        sync_twg_skills(&dir.path().join("missing"), &home)?;
+        assert!(!installed.join("twg-jira").exists());
+        assert!(!installed.join("twg").exists());
+        assert!(installed.join("mine").exists(), "other skills stay");
+        assert!(!home.join(".claude/.claude_here_twg_skills").exists());
+        Ok(())
+    }
+
+    /// The contract between `run::proxy_session` and the root phase: the mode
+    /// is published, the proxy's own group and loopback skip the redirect,
+    /// and a proxy that does not answer stops the session.
+    #[test]
+    fn entrypoint_redirects_to_the_secrets_proxy() {
+        assert!(ENTRYPOINT.contains("/etc/claude_here/secrets_mode"));
+        assert!(ENTRYPOINT.contains("--gid-owner \"${CH_PROXY_GID}\" -j RETURN"));
+        assert!(ENTRYPOINT.contains("-d 127.0.0.0/8 -j RETURN"));
+        assert!(ENTRYPOINT.contains("-j REDIRECT --to-ports \"${CH_PROXY_PORT}\""));
+        assert!(ENTRYPOINT.contains("the secrets proxy does not answer"));
     }
 
     /// The contract between `run::add_containers` and the root phase: the
@@ -857,6 +1055,35 @@ mod tests {
     }
 
     #[test]
+    fn cloud_shim_ro_lets_twg_read_and_denies_its_writes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let twg = |args: &[&str]| cloud_shim_ro(dir.path(), "twg", args);
+        assert!(twg(&["jira", "workitem", "get", "KEY-1"])?);
+        assert!(twg(&[
+            "--site",
+            "x",
+            "confluence",
+            "content",
+            "get",
+            "--id",
+            "1"
+        ])?);
+        assert!(twg(&["bitbucket", "pull-requests", "diff", "--id", "7"])?);
+        assert!(twg(&["context", "jira", "workitem", "KEY-1"])?);
+        assert!(twg(&["whoami"])?);
+        assert!(twg(&["help-map"])?);
+        assert!(twg(&[])?);
+        assert!(!twg(&["jira", "workitem", "create", "--summary", "x"])?);
+        assert!(!twg(&["confluence", "content", "comments", "create"])?);
+        assert!(!twg(&["jsm", "alert", "tag", "add", "--tag", "x"])?);
+        assert!(!twg(&["login"])?);
+        assert!(!twg(&["auth", "refresh"])?);
+        assert!(!twg(&["skills", "install", "--yes"])?);
+        assert!(!twg(&["jira", "workitem"])?, "no verb is no read");
+        Ok(())
+    }
+
+    #[test]
     fn wraps_layer_as_root_with_entrypoint() {
         let t = wrap_user_layer("claude_here:base-u1000-rust", "ni", "RUN echo hi");
         assert!(t.starts_with("FROM claude_here:base-u1000-rust\n"));
@@ -943,6 +1170,7 @@ mod tests {
                     claude_version: "2.1.311".into(),
                 },
                 toolchains: crate::toolchain::resolve(&toolchains)?,
+                jdk: Jdk::default(),
                 policy,
                 ca: None,
             })
@@ -978,6 +1206,32 @@ mod tests {
             };
             builder(&e, &["node"], force)?.ensure(None, e.project.path())?;
             assert_eq!(e.fake.built().len(), 6);
+            Ok(())
+        }
+
+        #[test]
+        fn each_jdk_is_a_jvm_layer_of_its_own() -> Result<()> {
+            let e = env()?;
+            let default = builder(&e, &["android"], BuildPolicy::default())?;
+            default.ensure(None, e.project.path())?;
+            let mut b = builder(&e, &["android"], BuildPolicy::default())?;
+            b.jdk = Jdk::try_from(25).map_err(anyhow::Error::msg)?;
+            let tag = b.ensure(None, e.project.path())?;
+            assert!(
+                tag.starts_with("claude_here:base-u1000-jvm25-android"),
+                "{tag}"
+            );
+            let calls = e.fake.calls();
+            let build = |t: &str| {
+                calls
+                    .iter()
+                    .find(|c| c.starts_with(&format!("build -t {t} ")))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            assert!(build("claude_here:base-u1000-jvm").contains("JDK=21"));
+            assert!(build("claude_here:base-u1000-jvm25").contains("JDK=25"));
+            assert!(!build("claude_here:base-u1000-jvm25-android").contains("JDK="));
             Ok(())
         }
 
@@ -1068,6 +1322,32 @@ mod tests {
                 .into_iter()
                 .find(|c| c.starts_with("build -t claude_here:base-u1000 "));
             assert!(base.is_some_and(|c| c.contains(&format!("src={}", pem.display()))));
+
+            // The CA's content is the CA step's cache key: a changed CA passes
+            // another checksum, so the build cannot reuse the old layer.
+            let sums = |calls: Vec<String>| -> Vec<String> {
+                calls
+                    .into_iter()
+                    .filter(|c| c.starts_with("build -t claude_here:base-u1000 "))
+                    .filter_map(|c| {
+                        c.split_whitespace()
+                            .find(|a| a.starts_with("CH_CA_SHA256="))
+                            .map(str::to_string)
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                sums(e.fake.calls()),
+                [format!(
+                    "CH_CA_SHA256={}",
+                    ca_sha256("-----BEGIN CERTIFICATE-----\n")
+                )]
+            );
+            fs::write(&pem, "-----BEGIN CERTIFICATE-----\nB\n")?;
+            b.ensure(None, e.project.path())?;
+            let all = sums(e.fake.calls());
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert_ne!(all[0], all[1]);
             Ok(())
         }
 

@@ -9,10 +9,13 @@ pub mod image;
 pub mod init;
 pub mod net;
 pub mod paths;
+pub mod phone;
 pub mod plugin;
+pub mod proxy;
 pub mod run;
 pub mod seccomp;
 pub mod session;
+pub mod state;
 pub mod toolchain;
 pub mod update;
 
@@ -122,7 +125,7 @@ fn dry_run(
     let facts = run::HostFacts::gather(paths, cfg)?;
     let git = git::scan(&facts.cwd)?;
     let chain = toolchain::resolve(&cfg.toolchains)?;
-    let req = run::RunRequest {
+    let mut req = run::RunRequest {
         yolo,
         i_know,
         claude_args,
@@ -130,12 +133,30 @@ fn dry_run(
         session_id: session::new_session_id(),
         toolchains: chain,
         mcp: cfg.mcp.clone(),
+        phone: if cfg.phone {
+            phone::new_number()?
+        } else {
+            String::new()
+        },
+        phone_channels: cfg.phone_channels,
+        phone_name: String::new(),
+        proxy: None,
     };
+    if cfg.secrets == config::Secrets::Proxy {
+        req.proxy = Some(run::proxy_plan(paths, cfg, &facts, &req)?.0);
+    }
     let a = run::assemble(cfg, paths, &facts, &git, &req)?;
     for w in &a.warnings {
         eprintln!("note: {w}");
     }
     let mut out = std::io::stdout().lock();
+    if let Some(plan) = &req.proxy {
+        writeln!(
+            out,
+            "docker {}",
+            run::sidecar_args(&facts, &req, plan).join(" ")
+        )?;
+    }
     write!(out, "docker")?;
     for arg in a.spec.to_args() {
         if arg.contains(' ') || arg.contains('"') {
@@ -154,6 +175,7 @@ fn run_subcommand(paths: &HostPaths, command: Command) -> Result<()> {
         Command::Build {
             image,
             toolchain,
+            jdk,
             rebuild,
         } => {
             let cfg = load_config(
@@ -161,6 +183,7 @@ fn run_subcommand(paths: &HostPaths, command: Command) -> Result<()> {
                 ConfigFile {
                     image,
                     toolchains: toolchain,
+                    jdk,
                     ..Default::default()
                 },
             )?;
@@ -180,6 +203,7 @@ fn run_subcommand(paths: &HostPaths, command: Command) -> Result<()> {
                 paths,
                 ConfigFile {
                     toolchains: tc.names(),
+                    jdk: tc.jdk,
                     ..Default::default()
                 },
             )?;
@@ -223,6 +247,7 @@ fn run_subcommand(paths: &HostPaths, command: Command) -> Result<()> {
         }
         Command::Net(args) => net_command(paths, args.action),
         Command::Volumes { rm, all } => volumes_command(rm, all),
+        Command::Proxy { config, port } => proxy::run(&config, port),
         Command::Completions { shell, bin } => {
             print!("{}", completions_text(shell, &bin));
             Ok(())
