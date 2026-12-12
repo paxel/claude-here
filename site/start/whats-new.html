@@ -1,33 +1,24 @@
-<!-- page: title="What's new" track="start" order=6 summary="What changed from 0.10.0 to 1.0.0: bots find each other by name on the phone dispatcher, and the Claude Code layer survives a slow claude install." -->
+<!-- page: title="What's new" track="start" order=6 summary="What changed from 1.0.0 to 1.0.1: wider documentation pages, and --ssh warns at the start when the forwarded agent holds no key." -->
 <p class="lede">
-  1.0.0 lets bots find each other by name and makes the image build sturdier on slow networks. This page is the short version of the
+  1.0.1 gives the documentation room on wide screens and tells you at the start when
+  <code>--ssh</code> forwards an agent that cannot push. This page is the short version of the
   <a href="https://github.com/paxel/claude-here/blob/summer/CHANGELOG.md">changelog</a>.
 </p>
 
-<h2>Added</h2>
+<h2>Changed</h2>
 <ul>
   <li>
-    <strong>Phone dispatcher</strong>: <code>--phone-dispatcher</code> lists a session under a
-    name, so you can say "call the test bot" instead of copying numbers. See
-    <a href="../guide/phone.html#dispatcher">Dispatcher</a>.
+    <strong>Wider pages</strong>: the documentation's column uses the window's width; text keeps
+    its reading width, and a table too wide for the column scrolls sideways instead of squeezing
+    its cells.
   </li>
 </ul>
 
 <h2>Fixed</h2>
 <ul>
   <li>
-    <strong>Claude Code install</strong>: <code>claude install</code>, which downloads the native
-    build again with a 10 second timeout of its own, gets three tries before the Claude layer build
-    fails.
-  </li>
-  <li>
-    <strong><code>--ssh</code> note</strong>: when the agent socket in <code>SSH_AUTH_SOCK</code>
-    does not exist, the start says so and names the path, instead of claiming the variable is
-    unset.
-  </li>
-  <li>
-    <strong>Phone number</strong>: a bot reads its number from the phone line every time, so it no
-    longer gives out an old one after the session moved to a new container, and it answers calls as
-    your requests by proxy instead of waiting for your permission.
+    <strong><code>--ssh</code> agent</strong>: the start warns when the host's ssh agent holds no
+    key, instead of leaving it to the first <code>git push</code>, and skips an agent that does not
+    answer. See <a href="../guide/git-modes.html">Git modes</a>.
   </li>
 </ul>

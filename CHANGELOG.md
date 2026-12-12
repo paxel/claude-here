@@ -1,14 +1,12 @@
 # Changelog
 
-## [1.0.0]
+## [1.0.1]
 
-### Added
-- `--phone-dispatcher[=NAME]` lists a session on the phone dispatcher, so its bot can look up other listed sessions by name with `phone_directory` instead of being given their numbers ([here-1057](https://github.com/paxel/claude-here/issues/89)).
+### Changed
+- The documentation site's column uses the window's width, with text kept at its reading width, and a wide table scrolls sideways instead of squeezing its cells ([here-1060](https://github.com/paxel/claude-here/issues/94)).
 
 ### Fixed
-- The Claude Code layer build retries `claude install` when it times out on a slow network, instead of failing ([here-1055](https://github.com/paxel/claude-here/issues/86)).
-- A skipped `--ssh` says when `SSH_AUTH_SOCK` points to a socket that does not exist, instead of claiming it is not set ([here-1016](https://github.com/paxel/claude-here/issues/24)).
-- A bot reads its phone number from the line every time instead of repeating an old one after the session moved to a new container, and answers calls as your requests by proxy instead of waiting for your permission ([here-1052](https://github.com/paxel/claude-here/issues/82)).
+- `--ssh` warns at the start when the host's ssh agent holds no key, instead of leaving it to the first `git push`, and skips an agent that does not answer ([here-1058](https://github.com/paxel/claude-here/issues/92)).
 
 ---
 
