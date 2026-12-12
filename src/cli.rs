@@ -179,6 +179,10 @@ pub struct RunFlags {
     /// Code's warning. Implies --phone.
     #[arg(long)]
     pub phone_channels: bool,
+    /// List this session on the phone dispatcher, under NAME or the project
+    /// folder's name, and let it look up the other listed sessions. Implies --phone.
+    #[arg(long, value_name = "NAME", num_args = 0..=1, require_equals = true)]
+    pub phone_dispatcher: Option<Option<String>>,
     /// Raw docker run argument, appended before the image. Repeatable.
     #[arg(long = "docker-arg", value_name = "ARG", allow_hyphen_values = true)]
     pub docker_arg: Vec<String>,
@@ -251,6 +255,10 @@ impl RunFlags {
             gh: self.gh.then_some(true),
             phone: self.phone.then_some(true),
             phone_channels: self.phone_channels.then_some(true),
+            phone_dispatcher: self.phone_dispatcher.as_ref().map(|n| match n {
+                Some(name) => crate::config::PhoneDispatcher::Named(name.clone()),
+                None => crate::config::PhoneDispatcher::On(true),
+            }),
             net_capture: if self.net_log {
                 Some(true)
             } else {
@@ -494,6 +502,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--cpus",
     "--jdk",
 ];
+/// Tool flags whose value is optional and only ever given with `=`.
+const EQUALS_FLAGS: &[&str] = &["--phone-dispatcher"];
 /// Tool flags without a value.
 const BOOL_FLAGS: &[&str] = &[
     "--rust",
@@ -525,6 +535,7 @@ const BOOL_FLAGS: &[&str] = &[
     "--gh",
     "--phone",
     "--phone-channels",
+    "--phone-dispatcher",
     "--net-log",
     "--no-net-log",
     "--rebuild",
@@ -575,7 +586,7 @@ pub fn split_args<I: IntoIterator<Item = String>>(args: I) -> Split {
             continue;
         }
         if let Some((k, _)) = a.split_once('=')
-            && VALUE_FLAGS.contains(&k)
+            && (VALUE_FLAGS.contains(&k) || EQUALS_FLAGS.contains(&k))
         {
             out.tool.push(a);
             continue;
@@ -629,6 +640,28 @@ mod tests {
         assert_eq!(
             s.claude,
             v(&["--dangerously-load-development-channels", "plugin:foo@bar"])
+        );
+    }
+
+    #[test]
+    fn phone_dispatcher_takes_its_name_only_with_an_equals_sign() {
+        use crate::config::PhoneDispatcher;
+        let s = split_args(v(&["--phone-dispatcher", "fix the bug"]));
+        assert_eq!(s.tool, v(&["--phone-dispatcher"]));
+        assert_eq!(s.claude, v(&["fix the bug"]));
+        assert_eq!(
+            parse(s.tool).as_config_layer().phone_dispatcher,
+            Some(PhoneDispatcher::On(true))
+        );
+        let s = split_args(v(&["--phone-dispatcher=test", "-p", "hi"]));
+        assert_eq!(s.tool, v(&["--phone-dispatcher=test"]));
+        assert_eq!(
+            parse(s.tool).as_config_layer().phone_dispatcher,
+            Some(PhoneDispatcher::Named("test".into()))
+        );
+        assert_eq!(
+            parse(v(&["--phone"])).as_config_layer().phone_dispatcher,
+            None
         );
     }
 
